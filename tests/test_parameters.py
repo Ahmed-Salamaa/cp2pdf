@@ -11,6 +11,7 @@ class TestParameters(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.output_path = os.path.join(self.temp_dir.name, "master.tex")
         
+        # Create a real dummy file so tex_builder parses it and emits \begin{multicols}
         dummy_file_path = os.path.join(self.temp_dir.name, "dummy.cpp")
         with open(dummy_file_path, "w") as f:
             f.write("int main() {}")

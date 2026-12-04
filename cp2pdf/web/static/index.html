@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CP2PDF v2.0 — Contest Reference Document Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23C43B25' stroke-width='2'%3E%3Cpath d='M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z'/%3E%3Cpath d='M4 5.5v16'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="brand-btn" id="btn-go-landing" type="button" title="Return to overview">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/>
+          <path d="M4 5.5v16"/>
+          <path d="M9 8h7M9 12h7M9 16h4"/>
+        </svg>
+        <span class="brand-name">CP2PDF</span>
+        <span class="brand-ver">v2.0</span>
+      </button>
+      <div class="toolchain-bar" id="toolchain-bar" aria-label="Server toolchain status"></div>
+    </div>
+
+    <div class="topbar-studio-controls hidden" id="studio-topbar-controls">
+      <div class="control-cluster">
+        <label class="sr-only" for="workspace-select">Workspace</label>
+        <select id="workspace-select" class="workspace-select" title="Switch between your workspaces"></select>
+        <label class="sr-only" for="preset-select">Preset</label>
+        <select id="preset-select" title="Choose a built-in layout preset"></select>
+        <button type="button" class="btn btn-secondary" id="btn-apply-preset">Apply</button>
+      </div>
+      <div class="control-cluster">
+        <button type="button" class="btn btn-secondary" id="btn-import-profile">Import JSON</button>
+        <button type="button" class="btn btn-secondary" id="btn-export-profile">Export JSON</button>
+        <input type="file" id="input-import-profile" accept=".json,application/json" class="hidden" />
+      </div>
+      <div class="budget-pill" id="budget-pill">Pages: -- / 25</div>
+      <button type="button" class="btn btn-primary" id="btn-compile-pdf">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <polygon points="6 4 20 12 6 20 6 4"/>
+        </svg>
+        <span>Compile PDF</span>
+      </button>
+    </div>
+
+    <div class="topbar-right">
+      <button type="button" class="btn btn-ghost" id="btn-switch-studio">Studio</button>
+      <button type="button" class="btn btn-ghost" id="btn-toggle-theme" aria-label="Toggle color theme">Dark Mode</button>
+    </div>
+  </header>
+
+  <main id="landing-view" class="landing">
+    <section class="hero-grid">
+      <div class="hero-copy">
+        <h1>Typeset your Competitive Programming notebook with precision.</h1>
+        <p class="hero-lead">
+          Convert C++, Python, Java, Markdown notes, inline SVGs, and formula PDFs into a compact,
+          searchable, contest-ready LaTeX Team Reference Document in the browser, terminal, or desktop app.
+        </p>
+        <div class="hero-actions">
+          <button type="button" class="btn btn-primary btn-lg" id="btn-start-demo">Open Demo CP Repo in Studio</button>
+          <button type="button" class="btn btn-secondary btn-lg" id="btn-landing-folder">Upload Local Folder</button>
+          <button type="button" class="btn btn-secondary btn-lg" id="btn-landing-zip">Upload .zip Archive</button>
+          <button type="button" class="btn btn-ghost btn-lg" id="btn-start-blank">Start Blank Notebook</button>
+        </div>
+        <form class="github-import-bar" id="form-landing-github">
+          <label class="sr-only" for="landing-github-url">GitHub repository URL</label>
+          <input type="text" id="landing-github-url" placeholder="https://github.com/owner/cp-templates or owner/repo" />
+          <button type="submit" class="btn btn-secondary" id="btn-landing-github">Import GitHub Repo</button>
+        </form>
+        <dl class="capability-list">
+          <div>
+            <dt>9 Customization Categories</dt>
+            <dd>Page dimensions, asymmetric margins, 1–4 columns with rules, fonts, section breaks, templated headers, syntax palettes, and raw LaTeX hooks.</dd>
+          </div>
+          <div>
+            <dt>KACTL Verification &amp; Cleanup</dt>
+            <dd>Whitespace- and comment-invariant 6-character MD5 hashes, line counts, complexity badges, and optional include/comment stripping.</dd>
+          </div>
+          <div>
+            <dt>Portable JSON Profiles</dt>
+            <dd>Share the exact same build configuration across the Web Studio, PyQt5 Desktop App, Curses TUI, and headless CLI.</dd>
+          </div>
+        </dl>
+      </div>
+
+      <aside class="specimen-frame" aria-label="Sample 3-column KACTL notebook sheet">
+        <div class="specimen-head">
+          <span>ICPC Team Reference</span>
+          <span>A4 Landscape · 3 Columns · 7pt</span>
+          <span>Page 1 of 24</span>
+        </div>
+        <div class="specimen-cols">
+          <div class="spec-col">
+            <div class="spec-sec">1. Data Structures</div>
+            <div class="spec-box">
+              <div class="spec-box-title"><span>segment_tree.cpp</span><span>43L · a9f2c1</span></div>
+              <pre>struct LazySeg {
+  void push(int v) { ... }
+  void upd(int l, int r);
+  ll qry(int l, int r);
+};</pre>
+            </div>
+            <div class="spec-sec">2. Graphs</div>
+            <div class="spec-box">
+              <div class="spec-box-title"><span>dijkstra.cpp</span><span>29L · 4e18b0</span></div>
+              <pre>pq.push({0, src});
+while (!pq.empty()) {
+  auto [d, u] = pq.top();
+}</pre>
+            </div>
+          </div>
+          <div class="spec-col">
+            <div class="spec-sec">3. Mathematics</div>
+            <div class="spec-box">
+              <div class="spec-box-title"><span>math.cpp</span><span>18L · c307d2</span></div>
+              <pre>ll modpow(ll a, ll b, ll m) {
+  ll r = 1 % m;
+  for (; b; b &gt;&gt;= 1) ...
+}</pre>
+            </div>
+            <div class="spec-sec">4. Strings</div>
+            <div class="spec-text">
+              <p>Double rolling hash modulo M<sub>1</sub>, M<sub>2</sub> eliminates collision risk up to 10<sup>6</sup> substrings.</p>
+              <svg viewBox="0 0 180 42" class="spec-svg" aria-hidden="true">
+                <rect x="2" y="8" width="46" height="24" rx="2" fill="none" stroke="currentColor"/>
+                <text x="25" y="24" text-anchor="middle" font-size="8">pref[l]</text>
+                <line x1="48" y1="20" x2="66" y2="20" stroke="currentColor"/>
+                <rect x="66" y="8" width="48" height="24" rx="2" fill="none" stroke="currentColor"/>
+                <text x="90" y="24" text-anchor="middle" font-size="8">pow[r-l]</text>
+                <line x1="114" y1="20" x2="132" y2="20" stroke="currentColor"/>
+                <rect x="132" y="8" width="44" height="24" rx="2" fill="none" stroke="#C43B25"/>
+                <text x="154" y="24" text-anchor="middle" font-size="8">hash</text>
+              </svg>
+            </div>
+          </div>
+          <div class="spec-col">
+            <div class="spec-sec">5. Contest Checklist</div>
+            <table class="spec-table">
+              <thead><tr><th>Check</th><th>Fix</th></tr></thead>
+              <tbody>
+                <tr><td>Overflow</td><td>Use 1LL / int64</td></tr>
+                <tr><td>INF wrap</td><td>LLONG_MAX / 4</td></tr>
+                <tr><td>Indexing</td><td>Verify 0 vs 1</td></tr>
+                <tr><td>Reset</td><td>Clear adj &amp; vis</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <section class="presets-section">
+      <div class="section-header">
+        <h2>Start from a Contest Preset</h2>
+        <p>Every preset can be fine-tuned parameter-by-parameter once inside the studio.</p>
+      </div>
+      <div class="preset-grid" id="landing-preset-grid"></div>
+    </section>
+
+    <input type="file" id="input-folder-upload" webkitdirectory directory multiple class="hidden" />
+    <input type="file" id="input-zip-upload" accept=".zip,application/zip" class="hidden" />
+  </main>
+
+  <main id="studio-view" class="studio hidden">
+    <aside class="pane pane-left">
+      <div class="pane-header">
+        <h2>Repository</h2>
+        <div class="pane-actions">
+          <button type="button" class="btn btn-xs" id="btn-new-file">+ File</button>
+          <button type="button" class="btn btn-xs" id="btn-open-github">GitHub</button>
+          <button type="button" class="btn btn-xs" id="btn-upload-folder">Folder</button>
+          <button type="button" class="btn btn-xs" id="btn-upload-zip">.zip</button>
+        </div>
+      </div>
+
+      <div class="tree-toolbar">
+        <input type="search" id="tree-search" placeholder="Filter files..." />
+        <div class="tree-btn-row">
+          <button type="button" class="btn btn-xs" id="btn-sel-all">All</button>
+          <button type="button" class="btn btn-xs" id="btn-sel-none">None</button>
+          <button type="button" class="btn btn-xs" id="btn-expand-all" title="Expand all folders">+Fold</button>
+          <button type="button" class="btn btn-xs" id="btn-collapse-all" title="Collapse all folders">-Fold</button>
+          <button type="button" class="btn btn-xs" id="btn-move-up" title="Move item up">Up</button>
+          <button type="button" class="btn btn-xs" id="btn-move-down" title="Move item down">Down</button>
+        </div>
+      </div>
+
+      <div class="dropzone-hint" id="dropzone">Drop a .zip archive here or select files below</div>
+      <div class="file-tree" id="file-tree" role="tree" aria-label="Repository files"></div>
+    </aside>
+
+    <section class="pane pane-center">
+      <nav class="stage-tabs" role="tablist">
+        <button type="button" class="stage-tab active" data-stage="customizer">Customizer</button>
+        <button type="button" class="stage-tab" data-stage="editor">Source &amp; Overrides</button>
+        <button type="button" class="stage-tab" data-stage="tex">Live .tex</button>
+      </nav>
+
+      <div class="stage-panel active" id="stage-customizer">
+        <div class="blueprint-strip">
+          <div class="blueprint-meta">
+            <strong id="blueprint-summary">A4 Portrait · 2 Columns · 10pt</strong>
+            <span id="blueprint-sub">Cover + TOC · GitHub Light</span>
+          </div>
+          <svg id="layout-blueprint" viewBox="0 0 220 120" class="blueprint-svg" aria-label="Live page layout blueprint"></svg>
+        </div>
+        <div class="cat-tabs" id="cat-tabs" role="tablist"></div>
+        <div class="schema-form" id="schema-form"></div>
+      </div>
+
+      <div class="stage-panel" id="stage-editor">
+        <div class="override-bar" id="override-bar">
+          <div class="override-header">
+            <strong id="editor-file-label">Select a file from the Repository rail</strong>
+            <div class="override-actions">
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-delete-file" disabled>Delete</button>
+              <button type="button" class="btn btn-xs btn-primary" id="btn-save-file" disabled>Save File</button>
+            </div>
+          </div>
+          <div class="override-grid">
+            <label>Custom Title <input type="text" id="ov-title" placeholder="auto from filename" /></label>
+            <label>Complexity <input type="text" id="ov-complexity" placeholder="e.g. O(N log N)" /></label>
+            <label>Language <input type="text" id="ov-language" placeholder="auto / C++ / Python" /></label>
+            <label>Pre-file Note <input type="text" id="ov-notes" placeholder="Optional note above block" /></label>
+            <label class="chk-inline"><input type="checkbox" id="ov-page-break" /> Page break before</label>
+            <label class="chk-inline"><input type="checkbox" id="ov-col-break" /> Column break before</label>
+          </div>
+        </div>
+        <textarea id="code-editor" class="code-editor" spellcheck="false" placeholder="Select a source or Markdown file to edit its contents here..."></textarea>
+      </div>
+
+      <div class="stage-panel" id="stage-tex">
+        <div class="tex-toolbar">
+          <span id="tex-stats">0 files · 0 lines</span>
+          <div>
+            <button type="button" class="btn btn-xs" id="btn-refresh-tex">Refresh .tex</button>
+            <button type="button" class="btn btn-xs" id="btn-copy-tex">Copy</button>
+          </div>
+        </div>
+        <pre id="tex-preview" class="tex-preview"></pre>
+      </div>
+    </section>
+
+    <aside class="pane pane-right">
+      <div class="pane-header">
+        <h2>PDF Output</h2>
+        <div class="pane-actions">
+          <select id="artifact-select" class="hidden"></select>
+          <button type="button" class="btn btn-xs" id="btn-view-mode" title="Switch between fast Sheet preview and native Vector PDF">Vector PDF</button>
+          <button type="button" class="btn btn-xs" id="btn-prev-page">Prev</button>
+          <span class="page-counter" id="page-counter">0 / 0</span>
+          <button type="button" class="btn btn-xs" id="btn-next-page">Next</button>
+          <button type="button" class="btn btn-xs" id="btn-zoom-out">-</button>
+          <button type="button" class="btn btn-xs" id="btn-zoom-in">+</button>
+        </div>
+      </div>
+
+      <div class="download-bar" id="download-bar">
+        <a class="btn btn-xs btn-secondary disabled" id="dl-pdf" download>Download PDF</a>
+        <a class="btn btn-xs btn-secondary disabled" id="dl-tex" download>Download .tex</a>
+        <a class="btn btn-xs btn-secondary disabled" id="dl-zip" download>Export All (.zip)</a>
+        <span class="build-status-text" id="build-status-text">Idle</span>
+      </div>
+
+      <div class="pdf-viewport" id="pdf-viewport">
+        <div class="empty-pdf-state" id="pdf-empty">
+          <p>Click <strong>Compile PDF</strong> to render high-DPI preview sheets.</p>
+          <p class="muted">All temporary LaTeX files compile inside an isolated server sandbox.</p>
+        </div>
+        <img id="pdf-page-img" class="pdf-page-img hidden" alt="Compiled PDF page preview" />
+        <iframe id="pdf-native-frame" class="pdf-native-frame hidden" title="Native PDF preview"></iframe>
+      </div>
+
+      <details class="console-drawer" open>
+        <summary>Compiler Log</summary>
+        <pre id="compile-log" class="compile-log">Ready.</pre>
+      </details>
+    </aside>
+  </main>
+
+  <dialog id="modal-new-file" class="modal">
+    <form method="dialog" id="form-new-file">
+      <h3>Create New Template or Note</h3>
+      <label>Relative Path
+        <input type="text" id="new-file-path" placeholder="Graphs/bfs.cpp" required />
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="btn-cancel-new-file">Cancel</button>
+        <button type="submit" class="btn btn-primary">Create File</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="modal-github" class="modal">
+    <form method="dialog" id="form-studio-github">
+      <h3>Import Public GitHub Repository</h3>
+      <label>Repository URL, branch/subdir link, or owner/repo
+        <input type="text" id="studio-github-url" placeholder="https://github.com/kth-competitive-programming/kactl" required />
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="btn-cancel-github">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="btn-submit-github">Import Repo</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

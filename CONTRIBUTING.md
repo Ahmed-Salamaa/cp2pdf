@@ -1,40 +1,57 @@
-# Contributing to CP2PDF
+# Contributing to CP2PDF v2.0
 
-First off, thank you for considering contributing to CP2PDF! We welcome contributions from everyone—whether it's fixing bugs, improving the documentation, or adding entirely new configuration features for LaTeX rendering.
+Thank you for contributing to **CP2PDF**! Whether you are fixing a LaTeX edge case, adding a customization option, improving the TUI/GUI/Web Studio, or expanding test coverage, this guide outlines how the codebase is structured and verified.
 
-## How to Contribute
+---
 
-1. **Fork the repository** on GitHub.
-2. **Clone your fork** locally:
-   ```bash
-   git clone https://github.com/Ahmed-Salamaa/cp2pdf.git
-   cd cp2pdf
-   ```
-3. **Install dependencies**:
-   Make sure you have `pandoc`, `rsvg-convert`, and `pdflatex` installed on your machine.
-4. **Create a new branch** for your feature or bug fix:
-   ```bash
-   git checkout -b feature/my-awesome-feature
-   ```
-5. **Make your changes**. 
-   - If you are modifying the LaTeX generation, check `cp2pdf/core/tex_builder.py`.
-   - If you are updating the TUI configuration menus, check `cp2pdf/ui/config_menu.py`.
-   - If you are modifying the file selection UI, check `cp2pdf/ui/tree_selector.py`.
-6. **Test your changes** locally. Run the tool on a dummy CP repository to ensure PDFs generate correctly and LaTeX compilation does not fail.
-7. **Commit your changes**:
-   ```bash
-   git commit -m "Add my awesome feature"
-   ```
-8. **Push to your fork**:
-   ```bash
-   git push origin feature/my-awesome-feature
-   ```
-9. **Submit a Pull Request**! Describe the changes you've made and the issue it resolves.
+## Repository Layout
 
-## Development Guidelines
+| Path | Responsibility |
+|---|---|
+| `cp2pdf/core/` | `BuildProfile` schema & presets (`profile.py`), directory scanner (`scanner.py`), KACTL hash/preprocessor (`code_processor.py`), fence-safe Markdown/SVG converter (`md_converter.py`), LaTeX generator (`tex_builder.py`), compiler (`pdf_compiler.py`), build orchestrator (`pipeline.py`), GitHub repo fetcher (`github_fetcher.py`) |
+| `cp2pdf/ui/` | 9-tab curses TUI studio (`config_menu.py`), file tree selector (`tree_selector.py`), directory picker (`dir_picker.py`) |
+| `cp2pdf/gui/` | Native PyQt5 Desktop Studio (`app.py`, `widgets.py`, `preview_pane.py`, `theme.py`) |
+| `cp2pdf/web/` | Multi-user WSGI server (`app.py`, `wsgi.py`, `server.py`), SQLite WAL store (`db.py`), workspace/job manager (`storage.py`), frontend (`static/`) |
+| `cp2pdf/resources.py` | Source & PyInstaller `_MEIPASS` resource resolution |
+| `packaging/` | Cross-platform PyInstaller binary builder (`build_binary.py`) |
+| `.github/workflows/` | CI test matrix (`ci.yml`) and multi-OS binary release pipeline (`release-binaries.yml`) |
+| `docs/` | Architecture, User Guide, Customization Reference, Deployment, API, and Binary Release docs |
+| `tests/` | `unittest` suite covering core, pipeline, profile, CLI, GUI, Web API, multi-user isolation, and packaging |
 
-- **Code Style**: We try to follow PEP-8 conventions. Keep functions small and modular.
-- **LaTeX Changes**: Any changes to the `\lstset` or preamble in `tex_builder.py` must be carefully tested since certain package combinations or `\color` commands can easily break LaTeX compilation in `pdflatex`.
-- **UI Terminal Issues**: If you modify curses code, test it on a standard terminal emulator to ensure transparency and keybindings (`KEY_UP`, `KEY_DOWN`, etc.) behave correctly without causing infinite loops.
+---
 
-Thanks again for helping make CP2PDF better for the competitive programming community!
+## Local Development Setup
+
+```bash
+git clone https://github.com/Ahmed-Salamaa/cp2pdf.git
+cd cp2pdf
+pip install -e ".[gui,web]"
+```
+
+System tools needed for full integration tests: `pdflatex`, `pandoc`, `rsvg-convert`, and `pdftoppm`.
+
+---
+
+## Running Tests
+
+Run the entire `unittest` suite:
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+For headless environments (e.g. CI or SSH without a display server), run PyQt5 tests with:
+```bash
+QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME="" python3 -m unittest discover -s tests -v
+```
+
+---
+
+## Guidelines
+
+1. **Single Schema Source of Truth**: When adding a new customization option, add it to the appropriate dataclass and `PROFILE_SCHEMA` in `cp2pdf/core/profile.py` so the TUI, Desktop GUI, and Web Customizer pick it up automatically.
+2. **LaTeX Package Safety**: Any optional `.sty` package or font metric must be wrapped in `\IfFileExists{...}{...}{}` in `cp2pdf/core/tex_builder.py` so minimal TeX Live installations never abort.
+3. **Multi-User Web Security**:
+   - Every workspace/job endpoint must enforce `owner_hash` ownership via `_assert_project_access` / `_assert_job_access`.
+   - Never run LaTeX without `-no-shell-escape` in `safe_mode=True`, and always route user-supplied LaTeX through `sanitize_untrusted_tex()`.
+   - Resolve all workspace paths through `safe_resolve_project_path()`.
+4. **Pull Requests**: Keep changes focused, update relevant `docs/` if behavior changes, and verify `python3 -m unittest discover -s tests -v` passes before opening a PR.

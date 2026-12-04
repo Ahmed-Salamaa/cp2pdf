@@ -4,16 +4,30 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cp2pdf"
-version = "1.0.0"
-description = "A professional CLI tool to convert Competitive Programming templates to a PDF Team Reference Document."
+version = "2.0.0"
+description = "Competitive Programming Team Reference Document Studio (CLI, TUI, Desktop GUI, and Web App)."
 readme = "README.md"
-requires-python = ">=3.7"
+requires-python = ">=3.8"
 license = { text = "MIT" }
 authors = [
     { name = "Ahmed Salama" }
 ]
+dependencies = [
+    "windows-curses>=2.3; sys_platform == 'win32'"
+]
 
-dependencies = [] # Curses is part of the standard library on Unix!
+[project.optional-dependencies]
+gui = ["PyQt5>=5.15"]
+web = ["gunicorn>=21.0"]
+bundle = ["pyinstaller>=6.0", "PyQt5>=5.15"]
 
 [project.scripts]
 cp2pdf = "cp2pdf.main:run_app"
+cp2pdf-gui = "cp2pdf.main:run_gui_entry"
+cp2pdf-web = "cp2pdf.main:run_web_entry"
+
+[tool.setuptools.packages.find]
+include = ["cp2pdf*"]
+
+[tool.setuptools.package-data]
+"cp2pdf.web" = ["static/*"]

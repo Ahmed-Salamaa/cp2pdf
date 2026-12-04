@@ -1,0 +1,117 @@
+name: Build & Release Standalone Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: cp2pdf-linux-x86_64
+          - os: ubuntu-24.04-arm
+            artifact_name: cp2pdf-linux-arm64
+          - os: windows-latest
+            artifact_name: cp2pdf-windows-x86_64
+          - os: macos-latest
+            artifact_name: cp2pdf-macos-arm64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux Qt Runtime Libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 \
+            libxkbcommon-x11-0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-randr0 \
+            libxcb-render-util0 \
+            libxcb-xinerama0 \
+            libxcb-xfixes0
+
+      - name: Install Dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install . pyinstaller PyQt5
+
+      - name: Build Standalone Binary
+        run: python packaging/build_binary.py --name ${{ matrix.artifact_name }}
+
+      - name: Upload Binary Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            dist/${{ matrix.artifact_name }}*
+          if-no-files-found: error
+
+  arch-package:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arch Build Tools
+        run: |
+          pacman -Syu --noconfirm --needed base-devel python python-setuptools python-wheel git sudo
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+
+      - name: Build Native Arch Linux Package (.pkg.tar.zst)
+        run: |
+          su builder -c "MAKEPKG_FLAGS='-fd' bash packaging/arch/build_arch_pkg.sh dist"
+
+      - name: Upload Arch Package Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cp2pdf-archlinux-pkg
+          path: |
+            dist/cp2pdf-*.pkg.tar.*
+            dist/cp2pdf-*.pkg.tar.*.sha256
+          if-no-files-found: error
+
+  release:
+    needs: [build, arch-package]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Built Binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate Combined SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          ls -la
+          cat *.sha256 > SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/cp2pdf-*
+            release-assets/SHA256SUMS.txt

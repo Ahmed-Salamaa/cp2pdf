@@ -1,0 +1,107 @@
+# Multi-User Production Deployment Guide
+
+CP2PDF v2.0 ships as a WSGI web application (`cp2pdf.web.wsgi:app`) backed by **SQLite WAL** (`state.sqlite3`) and per-user session isolation (`cp2pdf_sid` `HttpOnly` cookie / `X-CP2PDF-Session` header). Multiple Gunicorn workers share state cleanly with zero external Redis or database service required.
+
+---
+
+## 1. Environment Variables & `.env`
+
+CP2PDF automatically loads a `.env` file from your working directory (or `CP2PDF_ENV_FILE`). Copy [.env.example](../.env.example) to `.env` to configure limits:
+
+| Variable | Default | Description |
+|---|---|---|
+| `CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC` | `0` (open) | Local CLI/TUI/GUI LaTeX timeout (`0` = unlimited / no timeout) |
+| `CP2PDF_LOCAL_TOOL_TIMEOUT_SEC` | `0` (open) | Local CLI/TUI/GUI `pandoc`/`rsvg-convert` timeout (`0` = unlimited) |
+| `CP2PDF_WEB_COMPILE_TIMEOUT_SEC` | `180` | Bounded per-pass LaTeX timeout on Web (seconds) |
+| `CP2PDF_WEB_PANDOC_TIMEOUT_SEC` | `60` | Bounded `pandoc` timeout on Web (seconds) |
+| `CP2PDF_WEB_SVG_TIMEOUT_SEC` | `30` | Bounded `rsvg-convert` timeout on Web (seconds) |
+| `CP2PDF_WEB_RENDER_TIMEOUT_SEC` | `60` | Bounded `pdftoppm` page preview timeout on Web (seconds) |
+| `CP2PDF_DATA_DIR` | `/tmp/cp2pdf_web_data` | Persistent storage for `state.sqlite3`, workspaces, and jobs |
+| `CP2PDF_TRUST_PROXY` | `0` | Set to `1` behind Nginx/Render/Cloudflare to trust `X-Forwarded-For` and `X-Forwarded-Proto` |
+| `CP2PDF_MAX_UPLOAD_MB` | `32` | Max `.zip`, folder upload, or GitHub archive size in MB |
+| `CP2PDF_MAX_BUILDS_PER_MIN` | `12` | Sliding-window compile limit per user session/IP (`429 Retry-After`) |
+| `CP2PDF_MAX_ACTIVE_BUILDS_PER_USER` | `2` | Max concurrent queued/running builds per user |
+| `CP2PDF_MAX_PROJECTS_PER_USER` | `20` | Max stored workspaces per user session |
+| `CP2PDF_MAX_DISK_MB` | `2048` | Global workspace disk cap (oldest workspaces are LRU-evicted) |
+| `CP2PDF_RETENTION_HOURS` | `24` | Workspace & job artifact TTL before automatic cleanup |
+| `CP2PDF_BUILD_THREADS` | `2` | Worker thread pool size per Gunicorn worker |
+
+---
+
+## 2. Docker & Docker Compose
+
+```bash
+docker compose up --build -d
+```
+
+The included [Dockerfile](../Dockerfile) bundles Python 3.12, `pandoc`, `librsvg2-bin`, `poppler-utils`, `texlive-latex-extra`, `texlive-xetex`, `texlive-luatex`, and `gunicorn`, persisting workspaces on `/data/cp2pdf_workspaces`.
+
+---
+
+## 3. One-Click Cloud Hosting (Render / Railway / Fly.io)
+
+1. Push the repository to GitHub.
+2. On **Render**, create a **Blueprint** or **Web Service** using [render.yaml](../render.yaml) (Docker runtime, health check `/api/health`).
+3. On **Fly.io** / **Railway**, point the service to the `Dockerfile` and mount a persistent volume at `/data/cp2pdf_workspaces` (`CP2PDF_DATA_DIR=/data/cp2pdf_workspaces`).
+4. Update the **Live Web Studio** link at the top of [README.md](../README.md) with your public URL.
+
+---
+
+## 4. Ubuntu / Debian VPS (Gunicorn + systemd + Nginx)
+
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  pandoc librsvg2-bin poppler-utils \
+  texlive-latex-base texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended \
+  python3-venv nginx
+
+sudo mkdir -p /opt/cp2pdf /var/lib/cp2pdf
+git clone https://github.com/Ahmed-Salamaa/cp2pdf.git /opt/cp2pdf
+python3 -m venv /opt/cp2pdf/.venv
+/opt/cp2pdf/.venv/bin/pip install "/opt/cp2pdf[web]"
+```
+
+Create `/etc/systemd/system/cp2pdf.service`:
+```ini
+[Unit]
+Description=CP2PDF Multi-User Web Studio
+After=network.target
+
+[Service]
+User=www-data
+WorkingDirectory=/opt/cp2pdf
+Environment=CP2PDF_DATA_DIR=/var/lib/cp2pdf
+Environment=CP2PDF_TRUST_PROXY=1
+Environment=CP2PDF_MAX_DISK_MB=4096
+ExecStart=/opt/cp2pdf/.venv/bin/gunicorn --bind 127.0.0.1:8000 --workers 2 --threads 4 --timeout 120 cp2pdf.web.wsgi:app
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Nginx reverse-proxy site (`/etc/nginx/sites-available/cp2pdf`):
+```nginx
+server {
+    listen 80;
+    server_name your-domain.example.com;
+    client_max_body_size 35M;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+    }
+}
+```
+
+---
+
+## 5. Multi-User Security Model
+
+- **Session Isolation**: Workspaces and build jobs are bound to a `SHA-256` hash of the user's `cp2pdf_sid` `HttpOnly; SameSite=Lax` cookie (`403 Forbidden` on cross-user access).
+- **LaTeX Hardening**: Compilers always run with `-interaction=nonstopmode -no-shell-escape`, and `sanitize_untrusted_tex()` blocks `\write18`, `\openin`, `\openout`, and absolute/traversal file inclusion (`\input{/etc/...}`, `\lstinputlisting{../...}`).
+- **Filesystem Jailing**: All repository read/write/delete operations and `.zip`/GitHub archive extractions enforce `os.path.commonpath` checks and reject symlinks.
+- **SSRF & Git Flag Injection Defense**: GitHub imports allow only `github.com` / `codeload.github.com` over HTTPS and reject refs starting with `-`.

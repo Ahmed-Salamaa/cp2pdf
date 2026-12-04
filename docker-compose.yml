@@ -1,0 +1,14 @@
+services:
+  cp2pdf-web:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - CP2PDF_DATA_DIR=/data/cp2pdf_workspaces
+    volumes:
+      - cp2pdf_data:/data/cp2pdf_workspaces
+    restart: unless-stopped
+
+volumes:
+  cp2pdf_data:

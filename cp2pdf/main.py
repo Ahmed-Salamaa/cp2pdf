@@ -1,166 +1,277 @@
+"""CLI, TUI, GUI, and Web Server entrypoint dispatcher for CP2PDF v2.0."""
+
+from __future__ import annotations
+
+import argparse
+import atexit
 import os
 import shutil
-import argparse
+import sys
 import tempfile
+from typing import List, Optional
+
+from cp2pdf.core.github_fetcher import fetch_github_repo, is_github_url
+from cp2pdf.core.pipeline import run_build_pipeline
+from cp2pdf.core.profile import BUILTIN_PRESETS, BuildProfile, get_preset_profile
 from cp2pdf.core.scanner import scan_directory
-from cp2pdf.ui.tree_selector import run_interactive_ui
-from cp2pdf.core.md_converter import convert_markdown_files
-from cp2pdf.core.tex_builder import generate_master_tex
-from cp2pdf.core.pdf_compiler import compile_pdf
+from cp2pdf.env import load_dotenv
 
-def run_app():
-    parser = argparse.ArgumentParser(description="Convert CP Templates to a PDF Team Reference Document.")
-    parser.add_argument("directory", nargs="?", default=None, help="The root directory of the CP template.")
-    
-    args = parser.parse_args()
-    
+
+def _load_initial_profile(
+    preset: Optional[str] = None,
+    profile_path: Optional[str] = None,
+    directory: Optional[str] = None,
+    github_url: Optional[str] = None,
+) -> BuildProfile:
+    if profile_path:
+        profile = BuildProfile.load_json(profile_path)
+    elif preset:
+        profile = get_preset_profile(preset)
+    else:
+        profile = BuildProfile()
+
+    gh_source = github_url
+    if not gh_source and directory and is_github_url(directory):
+        gh_source = directory
+
+    if gh_source:
+        tmp_dir = tempfile.mkdtemp(prefix="cp2pdf_gh_")
+        atexit.register(shutil.rmtree, tmp_dir, True)
+        print(f"Fetching GitHub repository: {gh_source} ...")
+        spec = fetch_github_repo(gh_source, tmp_dir, allow_shorthand=True)
+        profile.project.target_dir = tmp_dir
+        profile.cover.cover_subtitle = spec.slug
+        print(f"Imported {spec.slug} into temporary workspace.")
+    elif directory:
+        profile.project.target_dir = directory
+    return profile
+
+
+def _run_tui_flow(profile: BuildProfile) -> int:
     from cp2pdf.ui.config_menu import run_config_menu
-    
-    config = run_config_menu()
-    if not config:
-        print("Configuration cancelled or failed.")
-        return
-        
-    target_dir = os.path.abspath(config["target_dir"])
-    if not os.path.isdir(target_dir):
-        print(f"Error: Directory '{target_dir}' does not exist.")
-        return
-        
-    output_dir = os.path.abspath(config["output_dir"])
-    want_pdf = "PDF" in config["format"]
-    want_tex = "LaTeX" in config["format"] or "Both" in config["format"]
-    split_docs = "Yes" in config["split"]
-    
-    font_choice = config["font"]
-    font_size = config["font_size"]
-    heading_style = config["heading_style"]
-    page_format = config["page_format"]
-    orientation = "landscape" if config["orientation"] == "Landscape" else "portrait"
-    
-    margin = config["margin"].split(" ")[0]
-    code_style = config["code_style"]
-    page_number_location = config.get("page_number_location", "Bottom Center")
-    cover_title = config.get("cover_title", "ICPC Team Reference")
-    
-    try:
-        columns = int(config["columns"])
-    except ValueError:
-        columns = 1
-    
-    print(f"\nScanning directory: {target_dir}")
-    tree_root = scan_directory(target_dir)
-    if not tree_root.children:
-        print("No supported files found in the directory.")
-        return
+    from cp2pdf.ui.tree_selector import run_interactive_ui
 
-    print("Launching interactive selection menu...")
-    selected_files = run_interactive_ui(tree_root)
-    
-    if not selected_files:
-        print("No files selected. Exiting.")
-        return
-        
-    print(f"Selected {len(selected_files)} files. Proceeding with generation...")
-    
-    with tempfile.TemporaryDirectory() as temp_env:
-        print(f"Creating isolated temporary workspace...")
-        
-        BUILD_DIR = os.path.join(temp_env, "build")
-        os.makedirs(BUILD_DIR)
-        
-        print("\nConverting Markdown files...")
-        
-        if split_docs:
-            code_files = [f for f in selected_files if not f.endswith(('.md', '.pdf'))]
-            doc_files = [f for f in selected_files if f.endswith(('.md', '.pdf'))]
-            
-            code_processed = convert_markdown_files(code_files, BUILD_DIR)
-            doc_processed = convert_markdown_files(doc_files, BUILD_DIR)
-            
-            MASTER_TEX_CODE = os.path.join(temp_env, "master_code.tex")
-            MASTER_TEX_DOCS = os.path.join(temp_env, "master_docs.tex")
-            
-            print("Generating master LaTeX files...")
-            generate_master_tex(code_files, code_processed, target_dir, MASTER_TEX_CODE, title=f"{cover_title} - Source Code", page_format=page_format, orientation=orientation, columns=columns, font_choice=font_choice, font_size=font_size, heading_style=heading_style, margin=margin, code_style=code_style, page_number_location=page_number_location)
-            generate_master_tex(doc_files, doc_processed, target_dir, MASTER_TEX_DOCS, title=f"{cover_title} - Documentation", page_format=page_format, orientation=orientation, columns=columns, font_choice=font_choice, font_size=font_size, heading_style=heading_style, margin=margin, code_style=code_style, page_number_location=page_number_location)
-            
-            if want_pdf:
-                print("Compiling PDFs (this may take a moment)...")
-                if code_files: compile_pdf(MASTER_TEX_CODE)
-                if doc_files: compile_pdf(MASTER_TEX_DOCS)
-            
-            print("\nMoving results to final location...")
-            if want_pdf:
-                if code_files:
-                    temp_pdf_path = MASTER_TEX_CODE.replace('.tex', '.pdf')
-                    final_pdf_path = os.path.join(output_dir, "CP_Template_Code.pdf")
-                    if os.path.exists(temp_pdf_path):
-                        shutil.copy2(temp_pdf_path, final_pdf_path)
-                        print(f"Source Code PDF ready at: {final_pdf_path}")
-                    else:
-                        print("Error: Source Code PDF compilation failed, no output found.")
-                        log_path = MASTER_TEX_CODE.replace('.tex', '.log')
-                        if os.path.exists(log_path):
-                            fail_log = os.path.join(output_dir, "CP_Template_Code_Failed.log")
-                            shutil.copy2(log_path, fail_log)
-                            print(f"Compilation log saved to: {fail_log}")
-                if doc_files:
-                    temp_pdf_path = MASTER_TEX_DOCS.replace('.tex', '.pdf')
-                    final_pdf_path = os.path.join(output_dir, "CP_Template_Docs.pdf")
-                    if os.path.exists(temp_pdf_path):
-                        shutil.copy2(temp_pdf_path, final_pdf_path)
-                        print(f"Documentation PDF ready at: {final_pdf_path}")
-                    else:
-                        print("Error: Documentation PDF compilation failed, no output found.")
-                        log_path = MASTER_TEX_DOCS.replace('.tex', '.log')
-                        if os.path.exists(log_path):
-                            fail_log = os.path.join(output_dir, "CP_Template_Docs_Failed.log")
-                            shutil.copy2(log_path, fail_log)
-                            print(f"Compilation log saved to: {fail_log}")
-            
-            if want_tex:
-                if code_files:
-                    final_tex_path = os.path.join(output_dir, "CP_Template_Code.tex")
-                    if os.path.exists(MASTER_TEX_CODE):
-                        shutil.copy2(MASTER_TEX_CODE, final_tex_path)
-                        print(f"Source Code LaTeX ready at: {final_tex_path}")
-                if doc_files:
-                    final_tex_path = os.path.join(output_dir, "CP_Template_Docs.tex")
-                    if os.path.exists(MASTER_TEX_DOCS):
-                        shutil.copy2(MASTER_TEX_DOCS, final_tex_path)
-                        print(f"Documentation LaTeX ready at: {final_tex_path}")
-                
-        else:
-            MASTER_TEX = os.path.join(temp_env, "master.tex")
-            processed_files = convert_markdown_files(selected_files, BUILD_DIR)
-            
-            print("Generating master LaTeX file...")
-            generate_master_tex(selected_files, processed_files, target_dir, MASTER_TEX, title=cover_title, page_format=page_format, orientation=orientation, columns=columns, font_choice=font_choice, font_size=font_size, heading_style=heading_style, margin=margin, code_style=code_style, page_number_location=page_number_location)
-            
-            if want_pdf:
-                print("Compiling PDF (this may take a moment)...")
-                compile_pdf(MASTER_TEX)
-            
-            print("\nMoving results to final location...")
-            if want_pdf:
-                temp_pdf_path = MASTER_TEX.replace('.tex', '.pdf')
-                final_pdf_path = os.path.join(output_dir, "CP_Template.pdf")
-                if os.path.exists(temp_pdf_path):
-                    shutil.copy2(temp_pdf_path, final_pdf_path)
-                    print(f"Your PDF is ready at:  {final_pdf_path}")
-                else:
-                    print("Error: PDF compilation failed, no output found.")
-                    log_path = MASTER_TEX.replace('.tex', '.log')
-                    if os.path.exists(log_path):
-                        fail_log = os.path.join(output_dir, "CP_Template_Failed.log")
-                        shutil.copy2(log_path, fail_log)
-                        print(f"Compilation log saved to: {fail_log}")
-                    
-            if want_tex:
-                final_tex_path = os.path.join(output_dir, "CP_Template.tex")
-                if os.path.exists(MASTER_TEX):
-                    shutil.copy2(MASTER_TEX, final_tex_path)
-                    print(f"Your LaTeX is ready at: {final_tex_path}")
-                
-    print(f"\nProcess complete! All temporary files were automatically destroyed. 🎉")
-    print(f"Your generated files have been saved to:\n➜  {output_dir}")
+    while True:
+        updated = run_config_menu(profile)
+        if not updated:
+            print("Configuration cancelled.")
+            return 0
+        profile = updated
+
+        target_dir = os.path.abspath(profile.project.target_dir)
+        if not os.path.isdir(target_dir):
+            print(f"Error: Directory '{target_dir}' does not exist.")
+            return 1
+
+        tree_root = scan_directory(target_dir, profile=profile)
+        if not tree_root.children:
+            print("No supported files found in the directory.")
+            return 1
+
+        selection = run_interactive_ui(tree_root, profile=profile)
+        if selection == "BACK":
+            continue
+        if not selection:
+            print("No files selected. Exiting.")
+            return 0
+
+        print(f"Selected {len(selection)} files. Running build pipeline...")
+        result = run_build_pipeline(profile, selected_files=selection)
+        print(f"\nDone in {result.duration_seconds}s | Files: {result.total_files} | Lines: {result.total_lines} | Pages: {result.total_pages}")
+        for art in result.artifacts:
+            if art.pdf_path:
+                print(f"  PDF ({art.label}, {art.page_count} pp): {art.pdf_path}")
+            if art.tex_path:
+                print(f"  TeX ({art.label}): {art.tex_path}")
+        for w in result.warnings:
+            print(f"  WARNING: {w}")
+        if not result.success:
+            for e in result.errors:
+                print(f"  ERROR: {e}")
+            return 1
+        return 0
+
+
+def _handle_build_cmd(args: argparse.Namespace) -> int:
+    profile = _load_initial_profile(
+        preset=args.preset,
+        profile_path=args.profile,
+        directory=args.directory,
+        github_url=args.github,
+    )
+    if args.output:
+        profile.project.output_dir = args.output
+    if args.basename:
+        profile.project.output_basename = args.basename
+    if args.format:
+        profile.project.output_format = args.format
+    if args.split:
+        profile.project.split_documents = args.split
+    if args.engine:
+        profile.project.latex_engine = args.engine
+    if args.columns is not None:
+        profile.page.columns = int(args.columns)
+    if args.font_size:
+        profile.typography.font_size = args.font_size
+    if args.orientation:
+        profile.page.orientation = args.orientation
+    if args.title:
+        profile.cover.cover_title = args.title
+    if args.team:
+        profile.cover.team_name = args.team
+    if args.no_cover:
+        profile.cover.include_cover_page = False
+    if args.no_toc:
+        profile.toc.include_toc = False
+    if args.hashes:
+        profile.code.show_code_hash = True
+    if args.save_profile:
+        profile.save_json(args.save_profile)
+        print(f"Saved profile to {args.save_profile}")
+
+    result = run_build_pipeline(profile)
+    print(f"Build {'succeeded' if result.success else 'FAILED'} in {result.duration_seconds}s | Files: {result.total_files} | Lines: {result.total_lines} | Pages: {result.total_pages}")
+    for art in result.artifacts:
+        if art.pdf_path:
+            print(f"  PDF: {art.pdf_path} ({art.page_count} pages)")
+        if art.tex_path:
+            print(f"  TeX: {art.tex_path}")
+    for w in result.warnings:
+        print(f"  WARNING: {w}")
+    if not result.success:
+        for e in result.errors:
+            print(f"  ERROR: {e}")
+        return 1
+    return 0
+
+
+def _handle_presets_cmd(args: argparse.Namespace) -> int:
+    if args.export:
+        profile = get_preset_profile(args.export)
+        out_file = args.output or f"{args.export}.profile.json"
+        profile.save_json(out_file)
+        print(f"Exported preset '{args.export}' to {out_file}")
+        return 0
+
+    print("Available CP2PDF Presets:")
+    for key, info in BUILTIN_PRESETS.items():
+        print(f"  - {key:<20} {info['name']}: {info['description']}")
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="cp2pdf",
+        description="CP2PDF v2.0 — Competitive Programming Team Reference Document Studio (TUI / CLI / GUI / Web).",
+    )
+    parser.add_argument("--gui", action="store_true", help="Launch Desktop GUI Studio.")
+    parser.add_argument("--web", action="store_true", help="Launch Web Studio & Backend Server.")
+
+    sub = parser.add_subparsers(dest="command")
+
+    p_tui = sub.add_parser("tui", help="Launch interactive Terminal UI Studio.")
+    p_tui.add_argument("directory", nargs="?", default=None, help="Target CP repository directory or GitHub URL.")
+    p_tui.add_argument("--github", default=None, help="GitHub repo URL or owner/repo shorthand.")
+    p_tui.add_argument("--preset", default=None, help="Start from a built-in preset.")
+    p_tui.add_argument("--profile", default=None, help="Load JSON build profile.")
+
+    p_gui = sub.add_parser("gui", help="Launch native PyQt5 Desktop Studio.")
+    p_gui.add_argument("directory", nargs="?", default=None, help="Target CP repository directory or GitHub URL.")
+    p_gui.add_argument("--github", default=None, help="GitHub repo URL or owner/repo shorthand.")
+    p_gui.add_argument("--preset", default=None, help="Start from a built-in preset.")
+    p_gui.add_argument("--profile", default=None, help="Load JSON build profile.")
+
+    p_web = sub.add_parser("web", help="Launch Web Studio and deployable WSGI backend.")
+    p_web.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1).")
+    p_web.add_argument("--port", type=int, default=8000, help="Bind port (default 8000).")
+    p_web.add_argument("--data-dir", default=None, help="Workspace storage directory.")
+    p_web.add_argument("--open", action="store_true", help="Open browser automatically.")
+
+    p_build = sub.add_parser("build", help="Headless non-interactive CLI build.")
+    p_build.add_argument("directory", nargs="?", default=".", help="Target CP repository directory or GitHub URL.")
+    p_build.add_argument("--github", default=None, help="GitHub repo URL or owner/repo shorthand.")
+    p_build.add_argument("-o", "--output", default=None, help="Output directory.")
+    p_build.add_argument("--basename", default=None, help="Output file base name.")
+    p_build.add_argument("--preset", default=None, help="Built-in preset name.")
+    p_build.add_argument("--profile", default=None, help="Path to JSON profile.")
+    p_build.add_argument("--save-profile", default=None, help="Save resolved profile JSON.")
+    p_build.add_argument("--format", choices=["both", "pdf", "tex"], default=None)
+    p_build.add_argument("--split", choices=["no", "docs_and_code", "per_top_folder"], default=None)
+    p_build.add_argument("--engine", choices=["pdflatex", "xelatex", "lualatex"], default=None)
+    p_build.add_argument("--columns", type=int, default=None)
+    p_build.add_argument("--font-size", default=None)
+    p_build.add_argument("--orientation", choices=["portrait", "landscape"], default=None)
+    p_build.add_argument("--title", default=None)
+    p_build.add_argument("--team", default=None)
+    p_build.add_argument("--no-cover", action="store_true")
+    p_build.add_argument("--no-toc", action="store_true")
+    p_build.add_argument("--hashes", action="store_true")
+
+    p_presets = sub.add_parser("presets", help="List built-in presets or export one to JSON.")
+    p_presets.add_argument("--export", default=None, help="Preset name to export.")
+    p_presets.add_argument("-o", "--output", default=None, help="Output JSON filename.")
+
+    return parser
+
+
+def run_app(argv: Optional[List[str]] = None) -> int:
+    load_dotenv()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+
+    # Support shorthand `cp2pdf <directory>` when first positional arg is not a known subcommand
+    known_cmds = {"tui", "gui", "web", "build", "presets", "-h", "--help", "--gui", "--web"}
+    if raw_argv and not raw_argv[0].startswith("-") and raw_argv[0] not in known_cmds:
+        raw_argv = ["tui"] + raw_argv
+
+    parser = _build_parser()
+    args = parser.parse_args(raw_argv)
+
+    if args.gui or args.command == "gui":
+        try:
+            from cp2pdf.gui.app import launch_gui
+        except ImportError:
+            print(
+                "Error: PyQt5 is required for the Desktop Studio GUI. "
+                "Install via 'pip install PyQt5' or 'sudo pacman -S python-pyqt5'.",
+                file=sys.stderr,
+            )
+            return 1
+        profile = _load_initial_profile(
+            preset=getattr(args, "preset", None),
+            profile_path=getattr(args, "profile", None),
+            directory=getattr(args, "directory", None),
+            github_url=getattr(args, "github", None),
+        )
+        return launch_gui(profile)
+
+    if args.web or args.command == "web":
+        from cp2pdf.web.server import run_web_server
+        run_web_server(
+            host=getattr(args, "host", "127.0.0.1"),
+            port=getattr(args, "port", 8000),
+            data_dir=getattr(args, "data_dir", None),
+            open_browser=getattr(args, "open", False),
+        )
+        return 0
+
+    if args.command == "build":
+        return _handle_build_cmd(args)
+
+    if args.command == "presets":
+        return _handle_presets_cmd(args)
+
+    profile = _load_initial_profile(
+        preset=getattr(args, "preset", None),
+        profile_path=getattr(args, "profile", None),
+        directory=getattr(args, "directory", None),
+        github_url=getattr(args, "github", None),
+    )
+    return _run_tui_flow(profile)
+
+
+def run_gui_entry() -> int:
+    return run_app(["gui"] + sys.argv[1:])
+
+
+def run_web_entry() -> int:
+    return run_app(["web"] + sys.argv[1:])

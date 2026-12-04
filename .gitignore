@@ -6,18 +6,25 @@ __pycache__/
 # Output files
 *.pdf
 *.tex
+!samples/**/*.pdf
+!samples/**/*.tex
 *.log
 *.aux
 *.out
 *.toc
+*.spec
+*.sha256
+*.sqlite3*
 
 # Build/Distribution files
 dist/
 build/
 *.egg-info/
+*.pkg.tar.*
 
 # Environments
 .env
+!.env.example
 .venv
 env/
 venv/

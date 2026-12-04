@@ -1,0 +1,271 @@
+"""End-to-end build pipeline and fast LaTeX preview generator for CP2PDF v2.0."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Tuple
+
+from cp2pdf.config import DOC_EXTENSIONS
+from cp2pdf.core.code_processor import preprocess_code_file
+from cp2pdf.core.md_converter import convert_markdown_files
+from cp2pdf.core.pdf_compiler import CompileOutcome, compile_pdf
+from cp2pdf.core.profile import BuildProfile
+from cp2pdf.core.scanner import flatten_selected_files, scan_directory
+from cp2pdf.core.tex_builder import generate_master_tex
+from cp2pdf.env import resolve_timeout
+
+
+@dataclass
+class ArtifactOutput:
+    label: str
+    pdf_path: Optional[str] = None
+    tex_path: Optional[str] = None
+    log_path: Optional[str] = None
+    page_count: int = 0
+    errors: List[str] = field(default_factory=list)
+
+
+@dataclass
+class BuildResult:
+    success: bool
+    artifacts: List[ArtifactOutput] = field(default_factory=list)
+    total_pages: int = 0
+    total_files: int = 0
+    total_lines: int = 0
+    duration_seconds: float = 0.0
+    warnings: List[str] = field(default_factory=list)
+    errors: List[str] = field(default_factory=list)
+    log_text: str = ""
+
+
+def _resolve_selected_files(profile: BuildProfile, selected_files: Optional[List[str]]) -> List[str]:
+    if selected_files is not None:
+        return list(selected_files)
+    tree = scan_directory(profile.project.target_dir, profile=profile)
+    return flatten_selected_files(tree)
+
+
+def _resolve_mode_timeouts(is_web: bool) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    if is_web:
+        return (
+            resolve_timeout(["CP2PDF_WEB_COMPILE_TIMEOUT_SEC", "CP2PDF_COMPILE_TIMEOUT_SEC"], default=180),
+            resolve_timeout(["CP2PDF_WEB_PANDOC_TIMEOUT_SEC"], default=60),
+            resolve_timeout(["CP2PDF_WEB_SVG_TIMEOUT_SEC"], default=30),
+        )
+    return (
+        resolve_timeout(["CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC"], default=None),
+        resolve_timeout(["CP2PDF_LOCAL_TOOL_TIMEOUT_SEC"], default=None),
+        resolve_timeout(["CP2PDF_LOCAL_TOOL_TIMEOUT_SEC"], default=None),
+    )
+
+
+def _prepare_files(
+    files: List[str],
+    build_dir: str,
+    profile: BuildProfile,
+    pandoc_timeout_sec: Optional[int] = None,
+    svg_timeout_sec: Optional[int] = None,
+) -> Tuple[List[str], Dict[str, dict], int]:
+    """Preprocess code files (strip/hash/line-count) and convert markdown files."""
+    code_meta: Dict[str, dict] = {}
+    total_lines = 0
+    pre_code_files: List[str] = []
+
+    for fpath in files:
+        if fpath.lower().endswith(DOC_EXTENSIONS):
+            pre_code_files.append(fpath)
+        else:
+            proc_p, meta = preprocess_code_file(fpath, build_dir, profile.code)
+            code_meta[fpath] = meta
+            code_meta[proc_p] = meta
+            total_lines += int(meta.get("lines", 0))
+            pre_code_files.append(proc_p)
+
+    processed = convert_markdown_files(
+        pre_code_files,
+        build_dir,
+        content_cfg=profile.content,
+        pandoc_timeout_sec=pandoc_timeout_sec,
+        svg_timeout_sec=svg_timeout_sec,
+    )
+    return processed, code_meta, total_lines
+
+
+def generate_preview_tex_string(
+    profile: BuildProfile,
+    selected_files: Optional[List[str]] = None,
+    is_web: bool = False,
+) -> Tuple[str, Dict[str, int]]:
+    """
+    Generate master.tex quickly inside a temp workspace without invoking pdflatex.
+    Returns (tex_source, stats_dict).
+    """
+    target_dir = os.path.abspath(profile.project.target_dir)
+    chosen = _resolve_selected_files(profile, selected_files)
+    if not chosen:
+        return "% No files selected.\n", {"files": 0, "lines": 0}
+
+    _compile_to, pandoc_to, svg_to = _resolve_mode_timeouts(is_web=is_web)
+    with tempfile.TemporaryDirectory() as tmp:
+        build_dir = os.path.join(tmp, "build")
+        os.makedirs(build_dir, exist_ok=True)
+        processed, code_meta, total_lines = _prepare_files(
+            chosen, build_dir, profile, pandoc_timeout_sec=pandoc_to, svg_timeout_sec=svg_to
+        )
+        master_tex = os.path.join(tmp, "master.tex")
+        generate_master_tex(
+            chosen,
+            processed,
+            target_dir,
+            master_tex,
+            profile=profile,
+            code_meta=code_meta,
+        )
+        with open(master_tex, "r", encoding="utf-8", errors="replace") as f:
+            return f.read(), {"files": len(chosen), "lines": total_lines}
+
+
+def run_build_pipeline(
+    profile: BuildProfile,
+    selected_files: Optional[List[str]] = None,
+    progress_callback: Optional[Callable[[str], None]] = None,
+    safe_mode: bool = True,
+    aux_cache_dir: Optional[str] = None,
+    is_web: bool = False,
+) -> BuildResult:
+    """
+    Execute the complete CP2PDF build pipeline according to BuildProfile.
+    Supports split modes: 'no', 'docs_and_code', and 'per_top_folder'.
+    """
+    t0 = time.monotonic()
+    logs: List[str] = []
+
+    def _emit(msg: str) -> None:
+        logs.append(msg)
+        if progress_callback:
+            progress_callback(msg)
+
+    target_dir = os.path.abspath(profile.project.target_dir)
+    output_dir = os.path.abspath(profile.project.output_dir)
+
+    if not os.path.isdir(target_dir):
+        err = f"Target directory does not exist: {target_dir}"
+        _emit(err)
+        return BuildResult(success=False, errors=[err], log_text="\n".join(logs))
+
+    chosen = _resolve_selected_files(profile, selected_files)
+    if not chosen:
+        err = "No supported files selected."
+        _emit(err)
+        return BuildResult(success=False, errors=[err], log_text="\n".join(logs))
+
+    os.makedirs(output_dir, exist_ok=True)
+
+    fmt = profile.project.output_format.lower()
+    want_pdf = fmt in ("both", "pdf")
+    want_tex = fmt in ("both", "tex")
+    split_mode = profile.project.split_documents
+    base = (profile.project.output_basename or "CP_Template").strip() or "CP_Template"
+
+    jobs: List[Tuple[str, str, List[str], str]] = []
+    if split_mode == "docs_and_code":
+        code_files = [f for f in chosen if not f.lower().endswith(DOC_EXTENSIONS)]
+        doc_files = [f for f in chosen if f.lower().endswith(DOC_EXTENSIONS)]
+        if code_files:
+            jobs.append(("Source Code", f"{base}_Code", code_files, f"{profile.cover.cover_title} - Source Code"))
+        if doc_files:
+            jobs.append(("Documentation", f"{base}_Docs", doc_files, f"{profile.cover.cover_title} - Documentation"))
+    elif split_mode == "per_top_folder":
+        grouped: Dict[str, List[str]] = {}
+        for fpath in chosen:
+            rel = os.path.relpath(fpath, target_dir)
+            parts = rel.split(os.sep)
+            top = parts[0] if len(parts) > 1 else "Root"
+            grouped.setdefault(top, []).append(fpath)
+        for folder_name, flist in grouped.items():
+            safe_slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in folder_name)
+            jobs.append((folder_name, f"{base}_{safe_slug}", flist, f"{profile.cover.cover_title} - {folder_name}"))
+    else:
+        jobs.append(("Complete TRD", base, chosen, profile.cover.cover_title))
+
+    result = BuildResult(success=True, total_files=len(chosen))
+
+    compile_to, pandoc_to, svg_to = _resolve_mode_timeouts(is_web=is_web)
+
+    with tempfile.TemporaryDirectory() as temp_env:
+        build_dir = os.path.join(temp_env, "build")
+        os.makedirs(build_dir, exist_ok=True)
+
+        for label, out_stem, file_subset, job_title in jobs:
+            _emit(f"Preparing {label} ({len(file_subset)} files)...")
+            sub_profile = profile.clone()
+            sub_profile.cover.cover_title = job_title
+
+            processed, code_meta, subset_lines = _prepare_files(
+                file_subset, build_dir, sub_profile, pandoc_timeout_sec=pandoc_to, svg_timeout_sec=svg_to
+            )
+            result.total_lines += subset_lines
+
+            tex_work_path = os.path.join(temp_env, f"{out_stem}.tex")
+            generate_master_tex(
+                file_subset,
+                processed,
+                target_dir,
+                tex_work_path,
+                profile=sub_profile,
+                code_meta=code_meta,
+                safe_mode=safe_mode,
+            )
+
+            art = ArtifactOutput(label=label)
+            if want_tex:
+                final_tex = os.path.join(output_dir, f"{out_stem}.tex")
+                shutil.copy2(tex_work_path, final_tex)
+                art.tex_path = final_tex
+                _emit(f"Saved LaTeX: {final_tex}")
+
+            if want_pdf:
+                art_aux_dir = os.path.join(aux_cache_dir, out_stem) if aux_cache_dir else None
+                outcome: CompileOutcome = compile_pdf(
+                    tex_work_path,
+                    engine=sub_profile.project.latex_engine,
+                    passes=sub_profile.project.compile_passes,
+                    safe_mode=safe_mode,
+                    progress_callback=_emit,
+                    aux_cache_dir=art_aux_dir,
+                    timeout_sec=compile_to,
+                )
+                if outcome.success and outcome.pdf_path:
+                    final_pdf = os.path.join(output_dir, f"{out_stem}.pdf")
+                    shutil.copy2(outcome.pdf_path, final_pdf)
+                    art.pdf_path = final_pdf
+                    art.page_count = outcome.page_count
+                    result.total_pages += outcome.page_count
+                    _emit(f"Compiled PDF ({outcome.page_count} pages): {final_pdf}")
+                else:
+                    result.success = False
+                    art.errors.extend(outcome.errors)
+                    result.errors.extend(outcome.errors)
+                    if outcome.log_path and os.path.exists(outcome.log_path):
+                        fail_log = os.path.join(output_dir, f"{out_stem}_Failed.log")
+                        shutil.copy2(outcome.log_path, fail_log)
+                        art.log_path = fail_log
+                        _emit(f"Compilation failed for {label}. Log saved to: {fail_log}")
+                    if outcome.stdout_tail:
+                        logs.append(outcome.stdout_tail)
+
+            result.artifacts.append(art)
+
+    budget = int(profile.page.page_budget_limit or 0)
+    if want_pdf and budget > 0 and result.total_pages > budget:
+        warn = f"Page budget exceeded: {result.total_pages} pages generated (limit: {budget})."
+        result.warnings.append(warn)
+        _emit(f"WARNING: {warn}")
+
+    result.duration_seconds = round(time.monotonic() - t0, 2)
+    result.log_text = "\n".join(logs)
+    return result

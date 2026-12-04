@@ -1,55 +1,470 @@
+"""Master LaTeX builder driven by BuildProfile for CP2PDF v2.0."""
+
+from __future__ import annotations
+
 import os
+import re
+from typing import Dict, List, Optional, Tuple
 
-def generate_master_tex(selected_files, processed_files, target_dir, output_path, title="ICPC Team Reference", page_format="a4paper", orientation="portrait", columns=1, font_choice="Computer Modern (Default)", font_size="10pt", heading_style="Bold", margin="1.5cm", code_style="Light Gray Background", page_number_location="Bottom Center"):
+from cp2pdf.config import LANGUAGE_BY_EXT
+from cp2pdf.core.profile import BuildProfile, CODE_THEME_PALETTES, ItemOverride, latex_escape
+
+
+_UNSAFE_TEX_COMMANDS_RE = re.compile(
+    r'\\(?:immediate\s*\\)?(?:write18|openin|openout)\b[^%\n]*',
+    re.IGNORECASE,
+)
+_UNSAFE_TEX_PATH_RE = re.compile(
+    r'\\(?:input|include|lstinputlisting|includepdf|includegraphics|verbatiminput)\s*(?:\[[^\]]*\])?\s*\{\s*(?:/|\.\.)[^}]*\}',
+    re.IGNORECASE,
+)
+
+
+def sanitize_untrusted_tex(tex_str: str) -> str:
+    """Strip shell-escape primitives and absolute/traversal file inclusions from untrusted LaTeX."""
+    if not tex_str:
+        return ""
+    cleaned = _UNSAFE_TEX_COMMANDS_RE.sub("% [blocked unsafe LaTeX primitive]", tex_str)
+    cleaned = _UNSAFE_TEX_PATH_RE.sub("% [blocked unsafe external path]", cleaned)
+    return cleaned
+
+
+def _hex_clean(color_str: str, default: str = "141413") -> str:
+    s = (color_str or "").strip().lstrip("#").upper()
+    if re.fullmatch(r"[0-9A-F]{6}", s):
+        return s
+    return default
+
+
+def strip_first_latex_heading(tex_content: str) -> str:
     """
-    Generates the master LaTeX file containing all the selected files, preserving the exact directory hierarchy.
+    Remove the first \\section / \\subsection / \\subsubsection / \\paragraph / \\subparagraph
+    (and optional trailing \\label{...}) using balanced-brace matching.
     """
-    font_package = ""
-    if font_choice.startswith("Libertinus"):
-        font_package = "\\usepackage{libertinus}\n\\usepackage[scaled=0.85]{DejaVuSansMono}"
-    elif font_choice.startswith("Times"):
-        font_package = "\\usepackage{mathptmx}"
-    elif font_choice.startswith("Palatino"):
-        font_package = "\\usepackage{mathpazo}"
-        
-    heading_fmt = "\\bfseries"
-    if heading_style == "Italic":
-        heading_fmt = "\\itshape\\bfseries"
-    elif heading_style == "Small Caps":
-        heading_fmt = "\\scshape\\bfseries"
-    elif heading_style == "Normal":
-        heading_fmt = "\\normalfont"
-        
-    tcb_style = ""
-    lst_global_style = ""
-    if "Black Border" in code_style:
-        tcb_style = "colback=white, colframe=black, colbacktitle=white, coltitle=black, titlerule=0.5pt, boxrule=0.5pt,"
-        lst_global_style = "backgroundcolor=\\color{white},\n    frame=single,\n    rulecolor=\\color{black},"
+    m = re.search(r'\\(section|subsection|subsubsection|paragraph|subparagraph)\*?\{', tex_content)
+    if not m:
+        return tex_content
+
+    start = m.start()
+    idx = m.end()  # right after opening '{'
+    depth = 1
+    n = len(tex_content)
+    while idx < n and depth > 0:
+        ch = tex_content[idx]
+        if ch == '\\' and idx + 1 < n:
+            idx += 2
+            continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+        idx += 1
+
+    # Also consume optional immediate \label{...} emitted by pandoc
+    rest = tex_content[idx:]
+    label_m = re.match(r'\s*\\label\{[^}]*\}', rest)
+    if label_m:
+        idx += label_m.end()
+
+    return (tex_content[:start] + tex_content[idx:]).lstrip('\n')
+
+
+def _sanitize_pandoc_tables(tex_content: str, in_multicol: bool) -> str:
+    """
+    Make Pandoc-generated longtables safe with hyperref and multicols:
+      - Remove `\\def\\LTcaptype{none}` which causes `! LaTeX Error: No counter 'none' defined.`
+      - In multi-column mode, convert `longtable` into a column-width-safe `tabular`.
+    """
+    tex_content = re.sub(r'\\def\\LTcaptype\{none\}[^\n]*\n?', '', tex_content)
+    if not in_multicol:
+        return tex_content
+
+    lt_re = re.compile(
+        r'\\begin\{longtable\}(?:\[[^\]]*\])?\{([^}]*)\}([\s\S]*?)\\end\{longtable\}',
+        re.MULTILINE,
+    )
+
+    def _convert_lt(m: re.Match) -> str:
+        col_spec = m.group(1)
+        body = m.group(2)
+        # Strip longtable-specific pagination directives
+        body = re.sub(r'\\(endfirsthead|endhead|endfoot|endlastfoot)\b', '', body)
+        # Move \bottomrule after header-only remnants if Pandoc placed it before rows
+        # Pandoc puts: \toprule ... \midrule ... \endhead \bottomrule ... \endlastfoot <rows>
+        # If \bottomrule appears before actual body rows, move one \bottomrule to the end
+        has_bottom = r'\bottomrule' in body
+        if has_bottom:
+            body = re.sub(r'\\bottomrule(?:\\noalign\{\})?\s*', '', body)
+            body = body.rstrip() + '\n\\bottomrule\n'
+        return (
+            "\\par\\smallskip\\noindent\n"
+            f"\\sbox0{{\\small\\begin{{tabular}}{{{col_spec}}}\n{body}\n\\end{{tabular}}}}\n"
+            "\\ifdim\\wd0>\\linewidth\\resizebox{\\linewidth}{!}{\\usebox0}\\else\\usebox0\\fi\n"
+            "\\par\\smallskip\n"
+        )
+
+    return lt_re.sub(_convert_lt, tex_content)
+
+
+def _shift_latex_headings(tex_content: str, shift: int) -> str:
+    if shift <= 0:
+        return tex_content
+    levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph']
+
+    def _repl(match: re.Match) -> str:
+        cmd = match.group(1)
+        try:
+            i = levels.index(cmd)
+            return '\\' + levels[min(i + shift, len(levels) - 1)] + '{'
+        except ValueError:
+            return match.group(0)
+
+    return re.sub(r'\\(section|subsection|subsubsection|paragraph|subparagraph)\{', _repl, tex_content)
+
+
+def _format_hf_template(template: str, profile: BuildProfile) -> str:
+    if not template:
+        return ""
+    tokens = {
+        "{title}": latex_escape(profile.cover.cover_title),
+        "{team}": latex_escape(profile.cover.team_name),
+        "{institution}": latex_escape(profile.cover.institution),
+        "{authors}": latex_escape(profile.cover.authors),
+        "{date}": r"\today" if profile.cover.cover_date.strip() == r"\today" else latex_escape(profile.cover.cover_date),
+        "{section}": r"\leftmark",
+        "{page}": r"\thepage",
+        "{total_pages}": r"\IfFileExists{lastpage.sty}{\pageref*{LastPage}}{?}",
+    }
+    # Replace placeholder tokens before escaping literal text between them
+    token_re = re.compile("|".join(re.escape(k) for k in tokens))
+    parts: List[str] = []
+    pos = 0
+    for m in token_re.finditer(template):
+        if m.start() > pos:
+            parts.append(latex_escape(template[pos:m.start()]))
+        parts.append(tokens[m.group(0)])
+        pos = m.end()
+    if pos < len(template):
+        parts.append(latex_escape(template[pos:]))
+    return "".join(parts)
+
+
+def _build_font_packages(profile: BuildProfile) -> str:
+    typo = profile.typography
+    engine = profile.project.latex_engine
+    lines: List[str] = []
+
+    if engine in ("xelatex", "lualatex"):
+        lines.append(r"\IfFileExists{fontspec.sty}{\usepackage{fontspec}}{}")
+        if typo.custom_main_font.strip():
+            lines.append(rf"\setmainfont{{{typo.custom_main_font.strip()}}}")
+        if typo.custom_mono_font.strip():
+            lines.append(rf"\setmonofont{{{typo.custom_mono_font.strip()}}}")
     else:
-        tcb_style = "colback=codebg, colframe=codebg, colbacktitle=codebg, coltitle=black, boxrule=0pt,"
-        lst_global_style = "backgroundcolor=\\color{codebg},\n    frame=single,\n    rulecolor=\\color{codebg},"
-        
-    page_num_cmd = "\\fancyfoot[C]{\\thepage}"
-    if page_number_location == "Bottom Right": page_num_cmd = "\\fancyfoot[R]{\\thepage}"
-    elif page_number_location == "Bottom Left": page_num_cmd = "\\fancyfoot[L]{\\thepage}"
-    elif page_number_location == "Top Center": page_num_cmd = "\\fancyhead[C]{\\thepage}"
-    elif page_number_location == "Top Right": page_num_cmd = "\\fancyhead[R]{\\thepage}"
-    elif page_number_location == "Top Left": page_num_cmd = "\\fancyhead[L]{\\thepage}"
-        
-    try:
-        f_size = float(font_size.replace("pt", "").strip())
-    except:
-        f_size = 10.0
-        
-    footskip_pt = max(30.0, f_size * 1.5)
-    headsep_pt = max(20.0, f_size * 1.5)
+        lines.append(r"\usepackage[utf8]{inputenc}")
 
-    with open(output_path, 'w', encoding='utf-8') as f:
-        f.write(fr"""\documentclass{{extarticle}}
-\usepackage[utf8]{{inputenc}}
+    fc = typo.font_family
+    if fc == "Computer Modern Sans":
+        lines.append(r"\renewcommand{\familydefault}{\sfdefault}")
+    elif fc.startswith("Libertinus"):
+        lines.append(r"\IfFileExists{libertinus.sty}{\usepackage{libertinus}}{}")
+        lines.append(r"\IfFileExists{DejaVuSansMono.sty}{\usepackage[scaled=0.85]{DejaVuSansMono}}{}")
+    elif fc.startswith("Times"):
+        lines.append(r"\IfFileExists{ptmr7t.tfm}{\IfFileExists{mathptmx.sty}{\usepackage{mathptmx}}{}}{}")
+    elif fc.startswith("Palatino"):
+        lines.append(r"\IfFileExists{pplr7t.tfm}{\IfFileExists{mathpazo.sty}{\usepackage{mathpazo}}{}}{}")
+    elif fc.startswith("Charter"):
+        lines.append(r"\IfFileExists{bchr7t.tfm}{\IfFileExists{charter.sty}{\usepackage{charter}}{}}{}")
+    elif fc.startswith("Bookman"):
+        lines.append(r"\IfFileExists{pbkr7t.tfm}{\IfFileExists{bookman.sty}{\usepackage{bookman}}{}}{}")
+    elif fc.startswith("New Century"):
+        lines.append(r"\IfFileExists{pncr7t.tfm}{\IfFileExists{newcent.sty}{\usepackage{newcent}}{}}{}")
+    elif fc.startswith("Utopia"):
+        lines.append(r"\IfFileExists{putr7t.tfm}{\IfFileExists{utopia.sty}{\usepackage{utopia}}{}}{}")
+    elif fc.startswith("Helvetica"):
+        lines.append(r"\IfFileExists{phvr7t.tfm}{\IfFileExists{helvet.sty}{\usepackage{helvet}\renewcommand{\familydefault}{\sfdefault}}{}}{}")
+
+    mc = typo.mono_font_family
+    if mc == "Courier":
+        lines.append(r"\IfFileExists{pcrr7t.tfm}{\IfFileExists{courier.sty}{\usepackage{courier}}{}}{}")
+    elif mc == "DejaVu Sans Mono":
+        lines.append(r"\IfFileExists{DejaVuSansMono.sty}{\usepackage[scaled=0.85]{DejaVuSansMono}}{}")
+
+    return "\n".join(lines)
+
+
+def _build_heading_style_setup(profile: BuildProfile) -> str:
+    sec = profile.sections
+    style = sec.heading_style
+    scale = sec.section_size_scale
+
+    if scale == "compact":
+        s1, s2, s3 = r"\large", r"\normalsize", r"\small"
+    elif scale == "large":
+        s1, s2, s3 = r"\LARGE", r"\Large", r"\large"
+    else:
+        s1, s2, s3 = r"\Large", r"\large", r"\normalsize"
+
+    fmt = r"\bfseries"
+    extra_wrap_open = ""
+    extra_wrap_close = ""
+    if style == "Italic":
+        fmt = r"\itshape\bfseries"
+    elif style == "Small Caps":
+        fmt = r"\scshape\bfseries"
+    elif style == "Normal":
+        fmt = r"\normalfont"
+    elif style == "Uppercase Bold":
+        fmt = r"\bfseries\MakeUppercase"
+    elif style == "Underlined Bold":
+        fmt = r"\bfseries"
+    elif style == "Shaded Banner":
+        fmt = r"\bfseries"
+
+    color_cmd = r"\color{cpheading}"
+
+    rule_suffix = r" \hrulefill" if sec.heading_rule_below else ""
+    if style == "Shaded Banner":
+        # Safe colorbox banner for section titles without breaking @startsection
+        sec_fmt = rf"\normalfont{s1}{fmt}{color_cmd}"
+    else:
+        sec_fmt = rf"\normalfont{s1}{fmt}{color_cmd}"
+
+    sub_fmt = rf"\normalfont{s2}{fmt}{color_cmd}"
+    ssub_fmt = rf"\normalfont{s3}{fmt}{color_cmd}"
+    para_fmt = rf"\normalfont\normalsize{fmt}{color_cmd}"
+
+    break_cmd = ""
+    if sec.section_break_mode == "column_break":
+        break_cmd = r"\columnbreak "
+    elif sec.section_break_mode == "page_break":
+        break_cmd = r"\newpage "
+
+    numbering_block = ""
+    if sec.section_numbering:
+        numbering_block = fr"""\renewcommand{{\thesection}}{{\arabic{{section}}.}}
+\renewcommand{{\thesubsection}}{{\thesection\arabic{{subsection}}.}}
+\renewcommand{{\thesubsubsection}}{{\thesubsection\arabic{{subsubsection}}.}}
+\renewcommand{{\theparagraph}}{{\thesubsubsection\arabic{{paragraph}}.}}
+\renewcommand{{\thesubparagraph}}{{\theparagraph\arabic{{subparagraph}}.}}
+\setcounter{{secnumdepth}}{{{sec.secnum_depth}}}"""
+    else:
+        numbering_block = r"\setcounter{secnumdepth}{0}"
+
+    return fr"""\makeatletter
+\renewcommand\section{{{break_cmd}\@startsection {{section}}{{1}}{{\z@}}%
+                                   {{-{sec.section_space_before} \@plus -0.6ex \@minus -.2ex}}%
+                                   {{{sec.section_space_after} \@plus .2ex}}%
+                                   {{{sec_fmt}}}}}
+\renewcommand\subsection{{\@startsection{{subsection}}{{2}}{{\z@}}%
+                                     {{-{sec.subsection_space_before} \@plus -0.5ex \@minus -.2ex}}%
+                                     {{{sec.subsection_space_after} \@plus .2ex}}%
+                                     {{{sub_fmt}}}}}
+\renewcommand\subsubsection{{\@startsection{{subsubsection}}{{3}}{{\z@}}%
+                                     {{-{sec.subsubsection_space_before} \@plus -0.4ex \@minus -.2ex}}%
+                                     {{{sec.subsubsection_space_after} \@plus .2ex}}%
+                                     {{{ssub_fmt}}}}}
+\renewcommand\paragraph{{\@startsection{{paragraph}}{{4}}{{\z@}}%
+                                     {{-1.2ex \@plus -0.5ex \@minus -.2ex}}%
+                                     {{0.6ex \@plus .2ex}}%
+                                     {{{para_fmt}}}}}
+\renewcommand\subparagraph{{\@startsection{{subparagraph}}{{5}}{{\z@}}%
+                                     {{-1.0ex \@plus -0.5ex \@minus -.2ex}}%
+                                     {{0.5ex \@plus .2ex}}%
+                                     {{{para_fmt}}}}}
+\makeatother
+{numbering_block}
+\setcounter{{tocdepth}}{{{profile.toc.toc_depth}}}"""
+
+
+def _build_header_footer_setup(profile: BuildProfile) -> str:
+    hf = profile.header_footer
+    lines: List[str] = [r"\pagestyle{fancy}", r"\fancyhf{}"]
+    loc = hf.page_number_location
+
+    if loc == "Custom Templates":
+        if hf.show_header:
+            hl = _format_hf_template(hf.header_left, profile)
+            hc = _format_hf_template(hf.header_center, profile)
+            hr = _format_hf_template(hf.header_right, profile)
+            if hl:
+                lines.append(rf"\fancyhead[L]{{\color{{cphf}} {hl}}}")
+            if hc:
+                lines.append(rf"\fancyhead[C]{{\color{{cphf}} {hc}}}")
+            if hr:
+                lines.append(rf"\fancyhead[R]{{\color{{cphf}} {hr}}}")
+        if hf.show_footer:
+            fl = _format_hf_template(hf.footer_left, profile)
+            fc = _format_hf_template(hf.footer_center, profile)
+            fr = _format_hf_template(hf.footer_right, profile)
+            if fl:
+                lines.append(rf"\fancyfoot[L]{{\color{{cphf}} {fl}}}")
+            if fc:
+                lines.append(rf"\fancyfoot[C]{{\color{{cphf}} {fc}}}")
+            if fr:
+                lines.append(rf"\fancyfoot[R]{{\color{{cphf}} {fr}}}")
+    elif loc == "None":
+        pass
+    elif loc == "Header Right (Page X of Y)":
+        if hf.show_header:
+            title_esc = latex_escape(profile.cover.team_name or profile.cover.cover_title)
+            lines.append(rf"\fancyhead[L]{{\color{{cphf}} \small {title_esc}}}")
+            lines.append(r"\fancyhead[R]{\color{cphf} \small Page \thepage{} of \IfFileExists{lastpage.sty}{\pageref*{LastPage}}{?}}")
+    else:
+        pos_map = {
+            "Bottom Center": (r"\fancyfoot[C]", True),
+            "Bottom Right": (r"\fancyfoot[R]", True),
+            "Bottom Left": (r"\fancyfoot[L]", True),
+            "Top Center": (r"\fancyhead[C]", False),
+            "Top Right": (r"\fancyhead[R]", False),
+            "Top Left": (r"\fancyhead[L]", False),
+        }
+        cmd, is_foot = pos_map.get(loc, (r"\fancyfoot[C]", True))
+        if (is_foot and hf.show_footer) or (not is_foot and hf.show_header):
+            lines.append(rf"{cmd}{{\color{{cphf}}\thepage}}")
+
+    hr_w = hf.header_rule_width if hf.show_header else "0pt"
+    fr_w = hf.footer_rule_width if hf.show_footer else "0pt"
+    lines.append(rf"\renewcommand{{\headrulewidth}}{{{hr_w}}}")
+    lines.append(rf"\renewcommand{{\footrulewidth}}{{{fr_w}}}")
+    return "\n".join(lines)
+
+
+def _profile_from_legacy_kwargs(
+    title: str,
+    page_format: str,
+    orientation: str,
+    columns: int,
+    font_choice: str,
+    font_size: str,
+    heading_style: str,
+    margin: str,
+    code_style: str,
+    page_number_location: str,
+) -> BuildProfile:
+    p = BuildProfile()
+    p.cover.cover_title = title
+    p.page.page_format = page_format
+    p.page.orientation = orientation.lower()
+    p.page.columns = int(columns)
+    p.page.margin = margin
+    p.typography.font_family = font_choice
+    p.typography.font_size = font_size
+    p.sections.heading_style = heading_style
+    p.header_footer.page_number_location = page_number_location
+    p.code.code_style = code_style
+    p.apply_code_theme(code_style)
+    return p
+
+
+def generate_master_tex(
+    selected_files: List[str],
+    processed_files: List[str],
+    target_dir: str,
+    output_path: str,
+    title: str = "ICPC Team Reference",
+    page_format: str = "a4paper",
+    orientation: str = "portrait",
+    columns: int = 1,
+    font_choice: str = "Computer Modern (Default)",
+    font_size: str = "10pt",
+    heading_style: str = "Bold",
+    margin: str = "1.5cm",
+    code_style: str = "Light Gray Background",
+    page_number_location: str = "Bottom Center",
+    profile: Optional[BuildProfile] = None,
+    code_meta: Optional[Dict[str, dict]] = None,
+    safe_mode: bool = True,
+) -> None:
+    """
+    Generate master.tex containing all selected files while preserving directory hierarchy
+    and applying every BuildProfile customization.
+    """
+    if profile is None:
+        profile = _profile_from_legacy_kwargs(
+            title, page_format, orientation, columns, font_choice,
+            font_size, heading_style, margin, code_style, page_number_location,
+        )
+
+    code_meta = code_meta or {}
+    cov = profile.cover
+    toc = profile.toc
+    pg = profile.page
+    typo = profile.typography
+    sec = profile.sections
+    code_cfg = profile.code
+    cont = profile.content
+
+    try:
+        f_size = float(typo.font_size.replace("pt", "").strip())
+    except ValueError:
+        f_size = 10.0
+
+    footskip_val = f"{max(30.0, f_size * 1.5)}pt" if pg.foot_skip == "auto" else pg.foot_skip
+    headsep_val = f"{max(20.0, f_size * 1.5)}pt" if pg.head_sep == "auto" else pg.head_sep
+
+    if pg.page_format == "custom":
+        geom_paper = f"paperwidth={pg.custom_page_width}, paperheight={pg.custom_page_height}"
+    else:
+        geom_paper = pg.page_format
+
+    if pg.use_individual_margins:
+        geom_margins = (
+            f"top={pg.margin_top}, bottom={pg.margin_bottom}, "
+            f"left={pg.margin_left}, right={pg.margin_right}"
+        )
+    else:
+        geom_margins = f"margin={pg.margin}, top={pg.margin}, bottom={pg.margin}"
+
+    geom_opts = (
+        f"{geom_paper}, {pg.orientation.lower()}, {geom_margins}, "
+        f"includehead, includefoot, headheight={pg.head_height}, "
+        f"headsep={headsep_val}, footskip={footskip_val}, heightrounded"
+    )
+
+    if "Black Border" in code_cfg.code_style:
+        tcb_style = (
+            f"colback=white, colframe=black, colbacktitle=white, coltitle=black, "
+            f"titlerule=0.5pt, boxrule={code_cfg.box_border_width}, arc={code_cfg.box_corner_radius},"
+        )
+        lst_global_style = "backgroundcolor=\\color{white},\n    frame=single,\n    rulecolor=\\color{black},"
+    elif code_cfg.code_style == "Light Gray Background":
+        tcb_style = (
+            f"colback=codebg, colframe=codebg, colbacktitle=codebg, coltitle=black, "
+            f"boxrule=0pt, arc={code_cfg.box_corner_radius},"
+        )
+        lst_global_style = "backgroundcolor=\\color{codebg},\n    frame=single,\n    rulecolor=\\color{codebg},"
+    else:
+        tcb_style = (
+            f"colback=cpcodebg, colframe=cpcodeborder, colbacktitle=cpcodetitlebg, "
+            f"coltitle=cpcodetitlefg, titlerule=0.4pt, boxrule={code_cfg.box_border_width}, "
+            f"arc={code_cfg.box_corner_radius},"
+        )
+        lst_global_style = (
+            f"backgroundcolor=\\color{{cpcodebg}},\n    frame=single,\n    "
+            f"rulecolor=\\color{{cpcodeborder}},"
+        )
+
+    line_nums_opt = f"numbers={code_cfg.show_line_numbers},\n    stepnumber={code_cfg.line_number_step},\n    numberstyle=\\tiny\\color{{cpcodenum}}," if code_cfg.show_line_numbers != "none" else "numbers=none,"
+    code_size_cmd = f"\\{typo.code_font_size}" if typo.code_font_size in ("tiny", "scriptsize", "footnotesize", "small", "normalsize") else r"\footnotesize"
+
+    multicol_env = "multicols" if pg.column_balance else "multicols*"
+    cols = max(1, int(pg.columns))
+
+    font_pkgs = _build_font_packages(profile)
+    heading_setup = _build_heading_style_setup(profile)
+    hf_setup = _build_header_footer_setup(profile)
+
+    microtype_line = r"\IfFileExists{microtype.sty}{\usepackage[expansion=false]{microtype}}{}" if typo.enable_microtype else ""
+    setspace_line = ""
+    if abs(float(typo.line_spacing) - 1.0) > 1e-3:
+        setspace_line = rf"\IfFileExists{{setspace.sty}}{{\usepackage{{setspace}}\setstretch{{{typo.line_spacing:.2f}}}}}{{}}"
+
+    preamble = fr"""\documentclass{{extarticle}}
+{font_pkgs}
 \usepackage{{anyfontsize}}
 \usepackage{{scrextend}}
-\changefontsizes{{{font_size}}}
+\changefontsizes{{{typo.font_size}}}
 \usepackage{{amsmath}}
 \usepackage{{amssymb}}
 \usepackage{{longtable}}
@@ -61,205 +476,322 @@ def generate_master_tex(selected_files, processed_files, target_dir, output_path
 \usepackage{{xcolor}}
 \usepackage[most]{{tcolorbox}}
 \tcbuselibrary{{listings, breakable}}
-\usepackage[{page_format}, {orientation.lower()}, margin={margin}, top={margin}, bottom={margin}, includehead, includefoot, headsep={headsep_pt}pt, footskip={footskip_pt}pt, heightrounded]{{geometry}}
+\usepackage[{geom_opts}]{{geometry}}
 \usepackage{{hyperref}}
 \usepackage{{pdfpages}}
 \usepackage{{fancyhdr}}
 \usepackage{{graphicx}}
-{font_package}
+\IfFileExists{{lastpage.sty}}{{\usepackage{{lastpage}}}}{{}}
+{microtype_line}
+{setspace_line}
+
+\setlength{{\parindent}}{{{typo.paragraph_indent}}}
+\setlength{{\parskip}}{{{typo.paragraph_skip}}}
+\setlength{{\columnsep}}{{{pg.column_sep}}}
+\setlength{{\columnseprule}}{{{pg.column_sep_rule}}}
+\def\columnseprulecolor{{\color{{cpcolrule}}}}
 
 \providecommand{{\tightlist}}{{%
   \setlength{{\itemsep}}{{0pt}}\setlength{{\parskip}}{{0pt}}}}
-  
 \providecommand{{\pandocbounded}}[1]{{#1}}
 \newcommand{{\passthrough}}[1]{{#1}}
+\setkeys{{Gin}}{{width={cont.md_image_max_width},keepaspectratio}}
+
+% Customizable Colors
+\definecolor{{cpcoveraccent}}{{HTML}}{{{_hex_clean(cov.cover_accent_color, "141413")}}}
+\definecolor{{cpheading}}{{HTML}}{{{_hex_clean(sec.heading_color, "141413")}}}
+\definecolor{{cphyper}}{{HTML}}{{{_hex_clean(typo.hyperlink_color, "141413")}}}
+\definecolor{{cpcolrule}}{{HTML}}{{{_hex_clean(pg.column_sep_rule_color, "CBD5E1")}}}
+\definecolor{{cphf}}{{HTML}}{{{_hex_clean(profile.header_footer.header_footer_color, "4B5563")}}}
+\definecolor{{codebg}}{{RGB}}{{235,235,235}}
+\definecolor{{cpcodebg}}{{HTML}}{{{_hex_clean(code_cfg.code_bg_color, "F6F8FA")}}}
+\definecolor{{cpcodeborder}}{{HTML}}{{{_hex_clean(code_cfg.code_border_color, "D0D7DE")}}}
+\definecolor{{cpcodetitlebg}}{{HTML}}{{{_hex_clean(code_cfg.code_title_bg_color, "EAEEF2")}}}
+\definecolor{{cpcodetitlefg}}{{HTML}}{{{_hex_clean(code_cfg.code_title_fg_color, "141413")}}}
+\definecolor{{codekw}}{{HTML}}{{{_hex_clean(code_cfg.keyword_color, "D73A49")}}}
+\definecolor{{codetype}}{{HTML}}{{{_hex_clean(code_cfg.type_color, "005CC5")}}}
+\definecolor{{codecomment}}{{HTML}}{{{_hex_clean(code_cfg.comment_color, "6A737D")}}}
+\definecolor{{codestring}}{{HTML}}{{{_hex_clean(code_cfg.string_color, "032F62")}}}
+\definecolor{{cpcodenum}}{{HTML}}{{{_hex_clean(code_cfg.number_color, "005CC5")}}}
+\definecolor{{cpcodeident}}{{HTML}}{{{_hex_clean(code_cfg.identifier_color, "24292E")}}}
 
 \hypersetup{{
     colorlinks=true,
-    linkcolor=black,
-    filecolor=black,      
-    urlcolor=black,
+    linkcolor=cphyper,
+    filecolor=cphyper,
+    urlcolor=cphyper,
 }}
 
-% Compact Sections without titlesec package
-\makeatletter
-\renewcommand\section{{\@startsection {{section}}{{1}}{{\z@}}%
-                                   {{-3.5ex \@plus -1ex \@minus -.2ex}}%
-                                   {{2.3ex \@plus.2ex}}%
-                                   {{\normalfont\Large{heading_fmt}}}}}
-\renewcommand\subsection{{\@startsection{{subsection}}{{2}}{{\z@}}%
-                                     {{-2.5ex\@plus -1ex \@minus -.2ex}}%
-                                     {{1.5ex \@plus .2ex}}%
-                                     {{\normalfont\large{heading_fmt}}}}}
-\renewcommand\subsubsection{{\@startsection{{subsubsection}}{{3}}{{\z@}}%
-                                     {{-2.0ex\@plus -1ex \@minus -.2ex}}%
-                                     {{1.0ex \@plus .2ex}}%
-                                     {{\normalfont\normalsize{heading_fmt}}}}}
-\renewcommand\paragraph{{\@startsection{{paragraph}}{{4}}{{\z@}}%
-                                     {{-1.5ex\@plus -1ex \@minus -.2ex}}%
-                                     {{1.5ex \@plus .2ex}}%
-                                     {{\normalfont\normalsize{heading_fmt}}}}}
-\renewcommand\subparagraph{{\@startsection{{subparagraph}}{{5}}{{\z@}}%
-                                     {{-1.0ex\@plus -1ex \@minus -.2ex}}%
-                                     {{1.0ex \@plus .2ex}}%
-                                     {{\normalfont\normalsize{heading_fmt}}}}}
-\makeatother
+{heading_setup}
 
-% Section Numbering Format (e.g. 1. and 1.1.)
-\renewcommand{{\thesection}}{{\arabic{{section}}.}}
-\renewcommand{{\thesubsection}}{{\thesection\arabic{{subsection}}.}}
-\renewcommand{{\thesubsubsection}}{{\thesubsection\arabic{{subsubsection}}.}}
-\renewcommand{{\theparagraph}}{{\thesubsubsection\arabic{{paragraph}}.}}
-\renewcommand{{\thesubparagraph}}{{\theparagraph\arabic{{subparagraph}}.}}
-
-\setcounter{{secnumdepth}}{{5}}
-\setcounter{{tocdepth}}{{5}}
-
-% Headers and Footers
-\pagestyle{{fancy}}
-\fancyhf{{}}
-{page_num_cmd}
-\renewcommand{{\headrulewidth}}{{0pt}}
-\renewcommand{{\footrulewidth}}{{0pt}}
-
-% Colors from Reference PDF
-\definecolor{{codebg}}{{RGB}}{{235,235,235}}
-\definecolor{{codekw}}{{RGB}}{{215,58,73}}
-\definecolor{{codetype}}{{RGB}}{{0,92,197}}
-\definecolor{{codecomment}}{{RGB}}{{106,115,125}}
-\definecolor{{codestring}}{{RGB}}{{3,47,98}}
+{hf_setup}
 
 \lstset{{
     language=C++,
-    basicstyle=\ttfamily\footnotesize,
-    keywordstyle=\color{{codekw}},
+    basicstyle=\ttfamily{code_size_cmd}\color{{cpcodeident}},
+    keywordstyle=\color{{codekw}}\bfseries,
     stringstyle=\color{{codestring}},
     commentstyle=\color{{codecomment}}\itshape,
-    morekeywords={{int, float, double, bool, void, char, auto, long, const, struct, class, unsigned, template, typename}},
+    identifierstyle=\color{{cpcodeident}},
+    morekeywords={{int, float, double, bool, void, char, auto, long, const, struct, class, unsigned, template, typename, constexpr, noexcept, override, final}},
     {lst_global_style}
+    {line_nums_opt}
     showspaces=false,
     showstringspaces=false,
     showtabs=false,
-    tabsize=4,
+    tabsize={int(code_cfg.tab_size)},
     captionpos=b,
-    breaklines=true,
-    breakatwhitespace=false,
+    breaklines={'true' if code_cfg.break_lines else 'false'},
+    breakatwhitespace={'true' if code_cfg.break_at_whitespace else 'false'},
     escapeinside={{\%*}}{{*)}},
     extendedchars=true,
     literate={{≤}}{{{{$\leq$}}}}1 {{≥}}{{{{$\geq$}}}}1 {{—}}{{{{---}}}}1 {{‘}}{{{{`}}}}1 {{’}}{{{{'}}}}1 {{“}}{{{{``}}}}1 {{”}}{{{{''}}}}1 {{×}}{{{{$\times$}}}}1 {{÷}}{{{{$\div$}}}}1 {{≈}}{{{{$\approx$}}}}1 {{≡}}{{{{$\equiv$}}}}1 {{↓}}{{{{$\downarrow$}}}}1 {{→}}{{{{$\rightarrow$}}}}1 {{ω}}{{{{$\omega$}}}}1 {{−}}{{{{$-$}}}}1,
-    aboveskip=1em,
-    belowskip=1em,
-    xleftmargin=0.5em,
-    xrightmargin=0.5em,
+    aboveskip={code_cfg.aboveskip},
+    belowskip={code_cfg.belowskip},
+    xleftmargin=0.4em,
+    xrightmargin=0.4em,
 }}
+"""
 
-\begin{{document}}
+    if cont.custom_preamble_tex.strip():
+        pre_hook = sanitize_untrusted_tex(cont.custom_preamble_tex.strip()) if safe_mode else cont.custom_preamble_tex.strip()
+        preamble += "\n% --- User Custom Preamble ---\n" + pre_hook + "\n"
 
-% --- Title Page ---
-\vspace*{{10cm}}
-\begin{{center}}
-    {{\Huge\bfseries {title}}} \\[1cm]
-    {{\large \today}}
-\end{{center}}
-\thispagestyle{{empty}}
-\newpage
+    body_start: List[str] = [r"\begin{document}"]
 
-% --- TOC ---
-\tableofcontents
-\newpage
-""")
-        if columns > 1:
-            f.write(f"\\begin{{multicols*}}{{{columns}}}\n")
-            
-        
-        tree = {}
-        for orig_file, proc_file in zip(selected_files, processed_files):
-            rel_path = os.path.relpath(orig_file, target_dir)
-            parts = rel_path.split(os.sep)
-            
-            curr = tree
-            for part in parts[:-1]:
-                if part not in curr:
-                    curr[part] = {}
-                curr = curr[part]
-            curr[parts[-1]] = proc_file
+    title_tex = latex_escape(cov.cover_title)
+    subtitle_tex = latex_escape(cov.cover_subtitle)
+    team_tex = latex_escape(cov.team_name)
+    authors_tex = latex_escape(cov.authors)
+    inst_tex = latex_escape(cov.institution)
+    date_tex = r"\today" if cov.cover_date.strip() == r"\today" else latex_escape(cov.cover_date)
 
-        def write_tree(node, depth=1, parent_name=""):
-            for name, content in sorted(node.items()):
-                clean_name = name.replace('_', r'\_')
-                
+    if cov.include_cover_page:
+        align_env = {"left": "flushleft", "right": "flushright"}.get(cov.cover_alignment, "center")
+        body_start.append(f"% --- Cover Page ---\n\\vspace*{{{cov.cover_top_offset}}}\n\\begin{{{align_env}}}")
+        if cov.logo_path.strip() and os.path.exists(cov.logo_path.strip()):
+            logo_clean = cov.logo_path.strip().replace("\\", "/")
+            body_start.append(rf"  \includegraphics[max width=4.5cm,max height=3.5cm]{{{logo_clean}}} \\[0.8cm]")
+        body_start.append(rf"  {{\Huge\bfseries\color{{cpcoveraccent}} {title_tex}}} \\[0.5cm]")
+        if subtitle_tex:
+            body_start.append(rf"  {{\Large {subtitle_tex}}} \\[0.6cm]")
+        if cov.cover_title_rule:
+            body_start.append(r"  {\color{cpcoveraccent}\rule{0.55\linewidth}{1.2pt}} \\[0.8cm]")
+        if team_tex:
+            body_start.append(rf"  {{\Large\bfseries {team_tex}}} \\[0.3cm]")
+        if inst_tex:
+            body_start.append(rf"  {{\large {inst_tex}}} \\[0.25cm]")
+        if authors_tex:
+            body_start.append(rf"  {{\normalsize {authors_tex}}} \\[0.6cm]")
+        body_start.append(rf"  {{\large {date_tex}}}")
+        if cov.cover_footer_note.strip():
+            body_start.append(rf"  \\[2cm]{{\small\color{{cphf}} {latex_escape(cov.cover_footer_note)}}}")
+        body_start.append(f"\\end{{{align_env}}}\n\\thispagestyle{{empty}}\n\\newpage")
+    elif cov.compact_title_banner:
+        meta_parts = [p for p in [team_tex, inst_tex, authors_tex] if p]
+        meta_line = " $\\cdot$ ".join(meta_parts)
+        body_start.append(
+            f"\\noindent{{\\Large\\bfseries\\color{{cpcoveraccent}} {title_tex}}}"
+            + (f" \\hfill {{\\small {meta_line}}}" if meta_line else "")
+            + "\n\\par\\noindent{\\color{cpcoveraccent}\\rule{\\linewidth}{0.8pt}}\\vspace{0.5em}"
+        )
+
+    if toc.include_toc:
+        if toc.toc_title.strip():
+            body_start.append(rf"\renewcommand{{\contentsname}}{{{latex_escape(toc.toc_title)}}}")
+        if toc.toc_columns > 1:
+            body_start.append(rf"\begin{{multicols}}{{{int(toc.toc_columns)}}}")
+        body_start.append(r"\tableofcontents")
+        if toc.toc_columns > 1:
+            body_start.append(r"\end{multicols}")
+        if toc.toc_new_page_after:
+            body_start.append(r"\newpage")
+        else:
+            body_start.append(r"\vspace{0.6em}")
+
+    if toc.include_file_summary_table and selected_files:
+        body_start.append(r"\subsection*{Included Files Inventory}")
+        body_start.append(r"\begin{center}\small\begin{tabular}{@{}lrr@{}}\toprule")
+        body_start.append(r"\textbf{File} & \textbf{Lines} & \textbf{Hash} \\ \midrule")
+        for orig_f, proc_f in zip(selected_files, processed_files):
+            rel = os.path.relpath(orig_f, target_dir).replace(os.sep, "/")
+            m_info = code_meta.get(orig_f) or code_meta.get(proc_f) or {}
+            ln_txt = str(m_info.get("lines", "-"))
+            hs_txt = str(m_info.get("hash", "-"))
+            body_start.append(f"{latex_escape(rel)} & {ln_txt} & \\texttt{{{latex_escape(hs_txt)}}} \\\\")
+        body_start.append(r"\bottomrule\end{tabular}\end{center}\vspace{0.6em}")
+
+    if cont.custom_before_body_tex.strip():
+        before_hook = sanitize_untrusted_tex(cont.custom_before_body_tex.strip()) if safe_mode else cont.custom_before_body_tex.strip()
+        body_start.append("% --- Custom Before Body ---\n" + before_hook)
+
+    # Build nested tree structure while preserving the incoming order of selected_files
+    tree: dict = {}
+    for orig_file, proc_file in zip(selected_files, processed_files):
+        rel_path = os.path.relpath(orig_file, target_dir).replace(os.sep, "/")
+        parts = rel_path.split("/")
+        curr = tree
+        for part in parts[:-1]:
+            if part not in curr:
+                curr[part] = {}
+            curr = curr[part]
+        curr[parts[-1]] = (orig_file, proc_file, rel_path)
+
+    def _item_sort_key(item: Tuple[str, object]):
+        name, val = item
+        is_dir = isinstance(val, dict)
+        if profile.project.sort_order == "alpha":
+            return (0, 0, name.lower())
+        if profile.project.sort_order == "extension" and not is_dir:
+            return (1, 0, os.path.splitext(name)[1].lower(), name.lower())
+        if profile.project.sort_order == "custom" and not is_dir:
+            rel_p = val[2]
+            ov = profile.item_overrides.get(rel_p)
+            idx = ov.order_index if ov and ov.order_index is not None else 999999
+            return (1, idx, name.lower())
+        return (0 if is_dir else 1, 0, name.lower())
+
+    with open(output_path, 'w', encoding='utf-8') as f:
+        f.write(preamble)
+        f.write("\n".join(body_start) + "\n")
+
+        if cols > 1:
+            f.write(f"\\begin{{{multicol_env}}}{{{cols}}}\n")
+
+        def _emit_heading(depth: int, clean_text: str) -> None:
+            if sec.heading_style == "Underlined Bold":
+                rendered = rf"\underline{{{clean_text}}}"
+            elif sec.heading_style == "Shaded Banner" and depth == 1:
+                rendered = rf"\colorbox{{cpcodetitlebg}}{{\strut {clean_text}}}"
+            else:
+                rendered = clean_text
+            if depth == 1:
+                f.write(f"\\section{{{rendered}}}\n")
+                if sec.heading_rule_below:
+                    f.write("\\par\\nobreak\\vspace{-0.35ex}\\noindent{\\color{cpheading}\\rule{\\linewidth}{0.4pt}}\\par\\nobreak\\vspace{0.35ex}\n")
+            elif depth == 2:
+                f.write(f"\\subsection{{{rendered}}}\n")
+            else:
+                f.write(f"\\subsubsection{{{rendered}}}\n")
+
+        def write_tree(node: dict, depth: int = 1, parent_name: str = "") -> None:
+            for name, content in sorted(node.items(), key=_item_sort_key):
+                clean_name = latex_escape(name)
+
                 if isinstance(content, dict):
-                    if depth == 1:
-                        f.write(f"\\section{{{clean_name}}}\n")
-                    elif depth == 2:
-                        f.write(f"\\subsection{{{clean_name}}}\n")
-                    else:
-                        f.write(f"\\subsubsection{{{clean_name}}}\n")
-                    
+                    _emit_heading(depth, clean_name)
                     write_tree(content, depth + 1, name)
-                else:
-                    proc_file = content
-                    file_base = os.path.splitext(name)[0]
-                    clean_file_base = file_base.replace('_', r'\_')
-                    
-                    skip_heading = (file_base.lower() == parent_name.lower())
-                    
-                    if proc_file.endswith('.tex'):
-                        import re
-                        with open(proc_file, 'r', encoding='utf-8') as tf:
-                            tex_content = tf.read()
-                            
-                        if depth > 1:
-                            shift = depth - 1
-                            def shift_heading(match):
-                                cmd = match.group(1)
-                                levels = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph']
-                                try:
-                                    idx = levels.index(cmd)
-                                    new_idx = min(idx + shift, len(levels) - 1)
-                                    return '\\' + levels[new_idx] + '{'
-                                except ValueError:
-                                    return match.group(0)
-                            
-                            tex_content = re.sub(r'\\(section|subsection|subsubsection|paragraph|subparagraph)\{', shift_heading, tex_content)
+                    continue
 
-                        if skip_heading:
-                            tex_content = re.sub(r'\\(section|subsection|subsubsection|paragraph|subparagraph)\{[^}]*\}', '', tex_content, count=1)
-                            
+                orig_file, proc_file, rel_path = content
+                ov: ItemOverride = profile.item_overrides.get(rel_path, ItemOverride())
+
+                if ov.page_break_before:
+                    if cols > 1:
+                        f.write(f"\\end{{{multicol_env}}}\n\\newpage\n\\begin{{{multicol_env}}}{{{cols}}}\n")
+                    else:
+                        f.write("\\newpage\n")
+                elif ov.column_break_before and cols > 1:
+                    f.write("\\columnbreak\n")
+
+                file_base = os.path.splitext(name)[0]
+                display_base = ov.title.strip() if ov.title.strip() else file_base
+                clean_file_base = latex_escape(display_base)
+
+                skip_heading = sec.deduplicate_parent_heading and (file_base.lower() == parent_name.lower()) and not ov.title.strip()
+
+                proc_lower = proc_file.lower()
+                if proc_lower.endswith('.tex'):
+                    with open(proc_file, 'r', encoding='utf-8', errors='replace') as tf:
+                        tex_content = tf.read()
+
+                    if depth > 1 and cont.md_shift_headings:
+                        tex_content = _shift_latex_headings(tex_content, depth - 1)
+
+                    if skip_heading:
+                        tex_content = strip_first_latex_heading(tex_content)
+
+                    tex_content = _sanitize_pandoc_tables(tex_content, in_multicol=(cols > 1))
+
+                    # Only rewrite if it's in build_dir (converted md), never overwrite user's source .tex
+                    if orig_file != proc_file:
                         with open(proc_file, 'w', encoding='utf-8') as tf:
                             tf.write(tex_content)
-                                
-                        f.write(f"\\input{{{proc_file}}}\n")
-                    elif proc_file.endswith('.pdf'):
-                        if skip_heading:
-                            f.write(f"\\includepdf[pages=-]{{{proc_file}}}\n")
-                        else:
-                            if depth == 1:
-                                f.write("\\includepdf[pages=-, pagecommand={\\section{" + clean_file_base + "}}]{" + proc_file + "}\n")
-                            elif depth == 2:
-                                f.write("\\includepdf[pages=-, pagecommand={\\subsection{" + clean_file_base + "}}]{" + proc_file + "}\n")
-                            else:
-                                f.write("\\includepdf[pages=-, pagecommand={\\subsubsection{" + clean_file_base + "}}]{" + proc_file + "}\n")
+                        tex_to_input = proc_file.replace('\\', '/')
+                        if ov.notes_before.strip():
+                            f.write(f"\\par\\noindent{{\\small\\itshape {latex_escape(ov.notes_before.strip())}}}\\par\\smallskip\n")
+                        f.write(f"\\input{{{tex_to_input}}}\n")
                     else:
                         if not skip_heading:
-                            if depth == 1:
-                                f.write(f"\\section{{{clean_file_base}}}\n")
-                            elif depth == 2:
-                                f.write(f"\\subsection{{{clean_file_base}}}\n")
-                            else:
-                                f.write(f"\\subsubsection{{{clean_file_base}}}\n")
-                        
-                        f.write(f"\\tcbinputlisting{{\n")
-                        f.write(f"    listing file={{{proc_file}}},\n")
-                        f.write(f"    title=\\textbf{{{clean_name}}},\n")
-                        f.write(f"    breakable,\n")
-                        f.write(f"    left=1mm, right=1mm, top=1mm, bottom=1mm,\n")
-                        f.write(f"    {tcb_style}\n")
-                        f.write(f"    listing only,\n")
-                        f.write(f"    listing options={{frame=none, backgroundcolor={{}}}}\n")
-                        f.write(f"}}\n")
+                            _emit_heading(depth, clean_file_base)
+                        if ov.notes_before.strip():
+                            f.write(f"\\par\\noindent{{\\small\\itshape {latex_escape(ov.notes_before.strip())}}}\\par\\smallskip\n")
+                        safe_raw_tex = sanitize_untrusted_tex(tex_content) if safe_mode else tex_content
+                        f.write(safe_raw_tex + "\n")
+
+                elif proc_lower.endswith('.pdf'):
+                    pdf_tex_path = proc_file.replace('\\', '/')
+                    if cols > 1:
+                        f.write(f"\\end{{{multicol_env}}}\n")
+                    if skip_heading:
+                        f.write(f"\\includepdf[pages=-]{{{pdf_tex_path}}}\n")
+                    else:
+                        cmd_map = {1: "section", 2: "subsection"}
+                        sec_cmd = cmd_map.get(depth, "subsubsection")
+                        f.write(f"\\includepdf[pages=-, pagecommand={{\\{sec_cmd}{{{clean_file_base}}}}}]{{{pdf_tex_path}}}\n")
+                    if cols > 1:
+                        f.write(f"\\begin{{{multicol_env}}}{{{cols}}}\n")
+                else:
+                    if not skip_heading:
+                        _emit_heading(depth, clean_file_base)
+                    if ov.notes_before.strip():
+                        f.write(f"\\par\\noindent{{\\small\\itshape {latex_escape(ov.notes_before.strip())}}}\\par\\smallskip\n")
+
+                    ext = os.path.splitext(orig_file)[1].lower()
+                    lang = ov.language.strip() if ov.language.strip() else LANGUAGE_BY_EXT.get(ext, "")
+
+                    header_left = clean_name if code_cfg.show_code_filename else clean_file_base
+                    meta_badges: List[str] = []
+                    m_info = code_meta.get(orig_file) or code_meta.get(proc_file) or {}
+                    if ov.complexity.strip():
+                        meta_badges.append(latex_escape(ov.complexity.strip()))
+                    if code_cfg.show_line_count and "lines" in m_info:
+                        meta_badges.append(f"{m_info['lines']}L")
+                    if code_cfg.show_code_hash and "hash" in m_info:
+                        meta_badges.append(f"\\texttt{{{latex_escape(m_info['hash'])}}}")
+
+                    if meta_badges:
+                        box_title = rf"\textbf{{{header_left}}} \hfill {{\scriptsize [{' | '.join(meta_badges)}]}}"
+                    else:
+                        box_title = rf"\textbf{{{header_left}}}"
+
+                    proc_tex_path = proc_file.replace('\\', '/')
+                    lang_opt = f"language={lang}" if lang else "language={}"
+
+                    if code_cfg.code_container == "listings_plain":
+                        f.write(
+                            f"\\lstinputlisting[{lang_opt}, title={{{box_title}}}]{{{proc_tex_path}}}\n"
+                        )
+                    else:
+                        f.write(
+                            f"\\begin{{tcolorbox}}[\n"
+                            f"    title={{{box_title}}},\n"
+                            f"    breakable,\n"
+                            f"    left={code_cfg.box_padding_left}, right={code_cfg.box_padding_right}, "
+                            f"top={code_cfg.box_padding_top}, bottom={code_cfg.box_padding_bottom},\n"
+                            f"    {tcb_style}\n"
+                            f"]\n"
+                            f"\\lstinputlisting[{lang_opt}, frame=none, backgroundcolor={{}}, aboveskip=0pt, belowskip=0pt]{{{proc_tex_path}}}\n"
+                            f"\\end{{tcolorbox}}\n"
+                        )
 
         write_tree(tree, depth=1)
-        if columns > 1:
-            f.write(f"\\end{{multicols*}}\n")
+
+        if cols > 1:
+            f.write(f"\\end{{{multicol_env}}}\n")
+
+        if cont.custom_after_body_tex.strip():
+            after_hook = sanitize_untrusted_tex(cont.custom_after_body_tex.strip()) if safe_mode else cont.custom_after_body_tex.strip()
+            f.write("% --- Custom After Body ---\n" + after_hook + "\n")
+
         f.write(r"\end{document}" + "\n")

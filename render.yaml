@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: cp2pdf-web
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: CP2PDF_DATA_DIR
+        value: /tmp/cp2pdf_workspaces
+      - key: CP2PDF_TRUST_PROXY
+        value: "1"
+      - key: CP2PDF_WEB_COMPILE_TIMEOUT_SEC
+        value: "180"
+      - key: CP2PDF_MAX_DISK_MB
+        value: "1024"
+      - key: CP2PDF_MAX_BUILDS_PER_MIN
+        value: "12"
