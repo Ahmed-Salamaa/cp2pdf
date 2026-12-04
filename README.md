@@ -34,6 +34,8 @@ sudo pacman -U dist/cp2pdf-*.pkg.tar.*
 
 This installs `cp2pdf`, `cp2pdf-gui`, `cp2pdf-web` and all dependencies.
 
+The release page also has a ready-made `cp2pdf-*.pkg.tar.zst` for `sudo pacman -U`.
+
 **Any system with Python 3.8+**
 
 Install these tools first:
@@ -87,7 +89,26 @@ pip install ".[web]"
 gunicorn --bind 0.0.0.0:8000 --workers 2 --threads 4 --timeout 360 cp2pdf.web.wsgi:app
 ```
 
-A `Dockerfile` with all dependencies is included. The web app needs TeX Live and Pandoc installed on the host, so it cannot run on serverless platforms such as Vercel.
+### Docker
+
+The `Dockerfile` includes everything (TeX Live, Pandoc, librsvg, Poppler), so you only need Docker:
+
+```bash
+docker build -t cp2pdf .
+docker run -d -p 8000:8000 --name cp2pdf cp2pdf
+```
+
+Open http://localhost:8000. To keep workspaces after the container is removed, add `-v cp2pdf_data:/data/cp2pdf_workspaces`.
+
+Or with Docker Compose:
+
+```bash
+docker compose up -d
+```
+
+The first build is slow because TeX Live is large (over 1 GB image).
+
+The web app needs TeX Live and Pandoc on the host, so it cannot run on serverless platforms such as Vercel.
 
 ## Docs
 
