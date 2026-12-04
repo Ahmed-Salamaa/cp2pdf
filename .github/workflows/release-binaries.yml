@@ -47,7 +47,10 @@ jobs:
             libxcb-randr0 \
             libxcb-render-util0 \
             libxcb-xinerama0 \
-            libxcb-xfixes0
+            libxcb-xfixes0 \
+            qtbase5-dev \
+            qt5-qmake \
+            build-essential
 
       - name: Install Dependencies & PyInstaller
         run: |
