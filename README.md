@@ -10,19 +10,11 @@ You can use it from the terminal, a terminal UI, a desktop app, or a web app. Th
 
 ## Screenshots
 
-| Web app |
-|:---:|
-| <img src="docs/screenshots/web-home.png" alt="Web app home"> |
-
-| Web studio with PDF preview |
-|:---:|
-| <img src="docs/screenshots/web-studio.png" alt="Web studio"> |
-
-| Desktop app |
-|:---:|
-| <img src="docs/screenshots/desktop-gui.png" alt="Desktop app"> |
-
-**Sample output:** [samples/CP_Template_Sample.pdf](samples/CP_Template_Sample.pdf)
+| Web app | Web studio with PDF preview |
+|:---:|:---:|
+| <img src="docs/screenshots/web-home.png" alt="Web app home" width="420"> | <img src="docs/screenshots/web-studio.png" alt="Web studio" width="420"> |
+| **Desktop app** | **Sample output** |
+| <img src="docs/screenshots/desktop-gui.png" alt="Desktop app" width="420"> | [Open the sample PDF](samples/CP_Template_Sample.pdf) |
 
 ## Install
 
