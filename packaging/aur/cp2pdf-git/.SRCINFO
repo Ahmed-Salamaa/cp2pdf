@@ -1,0 +1,30 @@
+pkgbase = cp2pdf-git
+	pkgdesc = Competitive Programming Team Reference Document Studio (CLI, TUI, PyQt5 GUI, and Web App)
+	pkgver = 2.0.0.r0.g0000000
+	pkgrel = 1
+	url = https://github.com/Ahmed-Salamaa/cp2pdf
+	arch = any
+	license = MIT
+	makedepends = git
+	makedepends = python-setuptools
+	makedepends = python-wheel
+	depends = python
+	depends = python-pyqt5
+	depends = hicolor-icon-theme
+	depends = pandoc-cli
+	depends = librsvg
+	depends = poppler
+	depends = texlive-bin
+	depends = texlive-basic
+	depends = texlive-latex
+	depends = texlive-latexrecommended
+	depends = texlive-latexextra
+	optdepends = texlive-xetex: XeLaTeX engine support
+	optdepends = texlive-luatex: LuaLaTeX engine support
+	optdepends = gunicorn: Production multi-worker WSGI web server
+	provides = cp2pdf
+	conflicts = cp2pdf
+	source = cp2pdf-git::git+https://github.com/Ahmed-Salamaa/cp2pdf.git#branch=main
+	sha256sums = SKIP
+
+pkgname = cp2pdf-git

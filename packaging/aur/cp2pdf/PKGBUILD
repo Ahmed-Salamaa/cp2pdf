@@ -1,0 +1,102 @@
+# Maintainer: Ahmed Salama <https://github.com/Ahmed-Salamaa>
+
+pkgname=cp2pdf
+pkgver=2.0.0
+pkgrel=1
+pkgdesc="Competitive Programming Team Reference Document Studio (CLI, TUI, PyQt5 GUI, and Web App)"
+arch=('any')
+url="https://github.com/Ahmed-Salamaa/cp2pdf"
+license=('MIT')
+depends=(
+  'python'
+  'python-pyqt5'
+  'hicolor-icon-theme'
+  'pandoc-cli'
+  'librsvg'
+  'poppler'
+  'texlive-bin'
+  'texlive-basic'
+  'texlive-latex'
+  'texlive-latexrecommended'
+  'texlive-latexextra'
+)
+optdepends=(
+  'texlive-xetex: XeLaTeX engine support'
+  'texlive-luatex: LuaLaTeX engine support'
+  'gunicorn: Production multi-worker WSGI web server'
+)
+makedepends=(
+  'python-setuptools'
+  'python-wheel'
+)
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/Ahmed-Salamaa/cp2pdf/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/${pkgname}-${pkgver}"
+  python -c "import os, setuptools.build_meta as b; os.makedirs('dist', exist_ok=True); b.build_wheel('dist')"
+}
+
+package() {
+  cd "$srcdir/${pkgname}-${pkgver}"
+
+  local site_packages
+  site_packages="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+
+  if python -c "import installer" 2>/dev/null; then
+    python -m installer --destdir="$pkgdir" dist/*.whl
+  else
+    PKGDIR="$pkgdir" SITE_PACKAGES="$site_packages" python - <<'PY'
+import glob
+import os
+import stat
+import zipfile
+
+wheels = sorted(glob.glob(os.path.join("dist", "*.whl")))
+if not wheels:
+    raise SystemExit("No built wheel found in dist/")
+
+pkgdir = os.environ["PKGDIR"]
+site_packages = os.environ["SITE_PACKAGES"].lstrip("/")
+target_root = os.path.join(pkgdir, site_packages)
+os.makedirs(target_root, exist_ok=True)
+
+with zipfile.ZipFile(wheels[0], "r") as zf:
+    for info in zf.infolist():
+        if info.is_dir() or ".data/" in info.filename:
+            continue
+        dest = os.path.join(target_root, info.filename)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with zf.open(info, "r") as src, open(dest, "wb") as dst:
+            dst.write(src.read())
+
+bin_dir = os.path.join(pkgdir, "usr", "bin")
+os.makedirs(bin_dir, exist_ok=True)
+entrypoints = {
+    "cp2pdf": "run_app",
+    "cp2pdf-gui": "run_gui_entry",
+    "cp2pdf-web": "run_web_entry",
+}
+for name, func in entrypoints.items():
+    script_path = os.path.join(bin_dir, name)
+    with open(script_path, "w", encoding="utf-8") as f:
+        f.write(
+            "#!/usr/bin/python3\n"
+            f"from cp2pdf.main import {func}\n"
+            f"if __name__ == '__main__':\n"
+            f"    raise SystemExit({func}())\n"
+        )
+    os.chmod(script_path, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+PY
+    python -m compileall -q -f -d "$site_packages" "$pkgdir$site_packages"
+    python -O -m compileall -q -f -d "$site_packages" "$pkgdir$site_packages"
+  fi
+
+  install -dm755 "$pkgdir/usr/share/$pkgname/samples"
+  cp -r samples/sample_repo "$pkgdir/usr/share/$pkgname/samples/sample_repo"
+  install -Dm644 .env.example "$pkgdir/usr/share/$pkgname/.env.example"
+  install -Dm644 packaging/arch/cp2pdf.desktop "$pkgdir/usr/share/applications/cp2pdf.desktop"
+  install -Dm644 packaging/arch/cp2pdf.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/cp2pdf.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=CP2PDF Studio
+GenericName=Competitive Programming TRD Builder
+Comment=Build contest-ready LaTeX Team Reference Documents from code repositories
+Exec=cp2pdf-gui %u
+TryExec=cp2pdf-gui
+Icon=cp2pdf
+Terminal=false
+Categories=Development;Publishing;Utility;Education;
+StartupWMClass=cp2pdf
+Keywords=ICPC;KACTL;LaTeX;PDF;Competitive Programming;TRD;
