@@ -26,7 +26,12 @@ HIDDEN_IMPORTS = [
     "cp2pdf.core.github_fetcher",
     "cp2pdf.resources",
     "cp2pdf.env",
+    "cp2pdf.core.tools",
 ]
+
+# Python fallbacks bundled only in the full release (page previews and SVG conversion).
+FULL_HIDDEN_IMPORTS = ["pypdfium2", "PIL", "svglib.svglib", "reportlab.graphics.renderPDF"]
+FULL_COLLECT_ALL = ["pypdfium2", "pypdfium2_raw", "svglib", "reportlab"]
 
 
 def normalize_platform_tag(sys_name: Optional[str] = None, machine: Optional[str] = None) -> str:
@@ -54,6 +59,7 @@ def build_pyinstaller_args(
     target_os: Optional[str] = None,
     onedir: bool = False,
     include_pyqt5_sip: bool = True,
+    tools_dir: Optional[str] = None,
 ) -> List[str]:
     is_win = (target_os or platform.system()).lower().startswith("win")
     sep = ";" if is_win else ":"
@@ -78,6 +84,13 @@ def build_pyinstaller_args(
         "--add-data",
         f"{samples_src}{sep}samples/sample_repo",
     ]
+    if tools_dir:
+        # Full release: ship tectonic / pandoc next to the app so no installs are needed.
+        args.extend(["--add-data", f"{tools_dir}{sep}bin"])
+        for mod in FULL_HIDDEN_IMPORTS:
+            args.extend(["--hidden-import", mod])
+        for pkg in FULL_COLLECT_ALL:
+            args.extend(["--collect-all", pkg])
     for mod in HIDDEN_IMPORTS:
         args.extend(["--hidden-import", mod])
     if include_pyqt5_sip:
@@ -107,6 +120,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Build standalone CP2PDF binary via PyInstaller.")
     parser.add_argument("--name", default=None, help="Output binary base name.")
     parser.add_argument("--onedir", action="store_true", help="Build directory bundle instead of single-file binary.")
+    parser.add_argument(
+        "--tools-dir",
+        default=None,
+        help="Folder with tectonic and pandoc binaries to bundle (makes the 'full' release).",
+    )
     parser.add_argument("--skip-smoke", action="store_true", help="Skip running --help / presets smoke tests.")
     args = parser.parse_args(argv)
 
@@ -125,6 +143,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         binary_name=bin_name,
         onedir=args.onedir,
         include_pyqt5_sip=has_pyqt,
+        tools_dir=os.path.abspath(args.tools_dir) if args.tools_dir else None,
     )
     print("Running:", " ".join(cmd))
     subprocess.run(cmd, cwd=repo_root, check=True)

@@ -11,6 +11,7 @@ import tempfile
 import threading
 from typing import List, Optional
 
+from cp2pdf.core import tools
 from cp2pdf.core.profile import ContentConfig
 
 _FENCE_SPLIT_RE = re.compile(r'(^```[^\n]*\n[\s\S]*?^```[ \t]*$|^~~~[^\n]*\n[\s\S]*?^~~~[ \t]*$)', re.MULTILINE)
@@ -94,13 +95,7 @@ def pre_process_md(
                     with open(svg_filename, 'w', encoding='utf-8') as sf:
                         sf.write(svg_content)
                     try:
-                        subprocess.run(
-                            ["rsvg-convert", "-f", "pdf", svg_filename, "-o", pdf_filename],
-                            check=True,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            timeout=svg_timeout_sec,
-                        )
+                        tools.svg_to_pdf(svg_filename, pdf_filename, timeout=svg_timeout_sec)
                         _atomic_copy(pdf_filename, cached_pdf)
                         pdf_latex_path = pdf_filename.replace('\\', '/')
                         new_content = new_content.replace(svg_content, f"\n![]({pdf_latex_path})\n", 1)

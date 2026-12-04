@@ -11,6 +11,7 @@ import tempfile
 from typing import Any, Dict, List, Optional
 
 from cp2pdf.core.github_fetcher import fetch_github_repo
+from cp2pdf.core import tools
 from cp2pdf.core.profile import BUILTIN_PRESETS, BuildProfile, PROFILE_SCHEMA, get_preset_profile
 
 
@@ -251,6 +252,7 @@ def run_config_menu(initial_profile: Optional[BuildProfile] = None) -> Optional[
     profile = initial_profile.clone() if initial_profile is not None else BuildProfile()
 
     def ui_loop(stdscr) -> Optional[BuildProfile]:
+        nonlocal profile
         try:
             curses.curs_set(0)
         except curses.error:
@@ -272,7 +274,13 @@ def run_config_menu(initial_profile: Optional[BuildProfile] = None) -> Optional[
         except curses.error:
             pass
 
-        missing_pkgs = [pkg for pkg in ("pandoc", "pdflatex", "rsvg-convert") if not shutil.which(pkg)]
+        missing_pkgs = [
+            name for name, ok in (
+                ("pandoc", shutil.which("pandoc")),
+                ("pdflatex", tools.can_compile_latex("pdflatex")),
+                ("rsvg-convert", tools.can_convert_svg()),
+            ) if not ok
+        ]
         tab_idx = 0
         cursor_idx = 0
         scroll_offset = 0

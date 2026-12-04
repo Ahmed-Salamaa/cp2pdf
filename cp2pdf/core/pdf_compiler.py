@@ -125,6 +125,82 @@ def _save_aux_files(aux_cache_dir: Optional[str], work_dir: str, stem: str) -> N
             shutil.copy2(src, os.path.join(aux_cache_dir, stem + ext))
 
 
+def _compile_with_tectonic(
+    tex_file: str,
+    progress_callback: Optional[Callable[[str], None]],
+    timeout_sec,
+) -> CompileOutcome:
+    """Compile with Tectonic, used when no system TeX engine exists (full release builds).
+
+    Tectonic reruns itself until references settle and downloads missing LaTeX packages
+    on first use, so it needs internet access the first time.
+    """
+    if timeout_sec is _UNSET:
+        eff_timeout = resolve_timeout(["CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC"], default=None)
+    elif timeout_sec is None or int(timeout_sec) <= 0:
+        eff_timeout = None
+    else:
+        eff_timeout = int(timeout_sec)
+
+    work_dir = os.path.dirname(os.path.abspath(tex_file))
+    tex_basename = os.path.basename(tex_file)
+    stem = tex_basename[:-4] if tex_basename.endswith(".tex") else tex_basename
+    pdf_path = os.path.join(work_dir, stem + ".pdf")
+    log_path = os.path.join(work_dir, stem + ".log")
+
+    msg = "Running tectonic (first run downloads LaTeX packages)..."
+    if progress_callback:
+        progress_callback(msg)
+    else:
+        print(msg)
+
+    try:
+        proc = subprocess.run(
+            ["tectonic", "-X", "compile", "--keep-logs", tex_basename],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            cwd=work_dir,
+            text=True,
+            errors="replace",
+            timeout=eff_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return CompileOutcome(
+            success=False,
+            pdf_path=None,
+            log_path=log_path if os.path.exists(log_path) else None,
+            errors=[f"LaTeX compilation timed out after {eff_timeout}s."],
+        )
+
+    output = proc.stdout or ""
+    log_text = output
+    if os.path.exists(log_path):
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
+                log_text = lf.read()
+        except OSError:
+            pass
+    errors = _extract_latex_errors(log_text)
+    if proc.returncode == 0 and os.path.exists(pdf_path):
+        return CompileOutcome(
+            success=True,
+            pdf_path=pdf_path,
+            log_path=log_path if os.path.exists(log_path) else None,
+            page_count=count_pdf_pages(pdf_path),
+            passes_run=1,
+            errors=errors,
+            stdout_tail="\n".join(output.splitlines()[-35:]),
+        )
+    return CompileOutcome(
+        success=False,
+        pdf_path=None,
+        log_path=log_path if os.path.exists(log_path) else None,
+        passes_run=1,
+        errors=errors or ["Tectonic failed. If this is the first run, check your internet connection."],
+        stdout_tail="\n".join(output.splitlines()[-45:]),
+    )
+
+
 def compile_pdf(
     tex_file: str,
     engine: str = "pdflatex",
@@ -151,6 +227,8 @@ def compile_pdf(
         engine = "pdflatex"
 
     if not shutil.which(engine):
+        if shutil.which("tectonic"):
+            return _compile_with_tectonic(tex_file, progress_callback, timeout_sec)
         return CompileOutcome(
             success=False,
             pdf_path=None,

@@ -10,6 +10,7 @@ import sys
 import tempfile
 from typing import List, Optional
 
+from cp2pdf.core.tools import setup_bundled_path
 from cp2pdf.core.github_fetcher import fetch_github_repo, is_github_url
 from cp2pdf.core.pipeline import run_build_pipeline
 from cp2pdf.core.profile import BUILTIN_PRESETS, BuildProfile, get_preset_profile
@@ -216,6 +217,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def run_app(argv: Optional[List[str]] = None) -> int:
     load_dotenv()
+    setup_bundled_path()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
 
     # Support shorthand `cp2pdf <directory>` when first positional arg is not a known subcommand

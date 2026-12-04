@@ -159,7 +159,11 @@ class TestGitHubAndPackaging(unittest.TestCase):
         artifact_names = {item["artifact_name"] for item in matrix_items}
         self.assertEqual(
             artifact_names,
-            {"cp2pdf-linux-x86_64", "cp2pdf-linux-arm64", "cp2pdf-windows-x86_64", "cp2pdf-macos-arm64"},
+            {
+                "cp2pdf-linux-x86_64", "cp2pdf-linux-x86_64-full",
+                "cp2pdf-windows-x86_64", "cp2pdf-windows-x86_64-full",
+                "cp2pdf-macos-arm64", "cp2pdf-macos-arm64-full",
+            },
         )
         self.assertIn("release", rel["jobs"])
 

@@ -14,6 +14,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
+from cp2pdf.core import tools
 from cp2pdf.core.github_fetcher import fetch_github_repo
 from cp2pdf.core.pipeline import BuildResult, generate_preview_tex_string, run_build_pipeline
 from cp2pdf.core.profile import BuildProfile, get_preset_profile
@@ -370,12 +371,9 @@ class WorkspaceManager:
         if os.path.exists(cached):
             return cached
         prefix = os.path.join(art_pages_dir, f"single_{page_num}_{os.getpid()}")
-        subprocess.run(
-            ["pdftoppm", "-png", "-r", RENDER_DPI, "-f", str(page_num), "-l", str(page_num), "-singlefile", pdf_path, prefix],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        tools.render_pages(
+            pdf_path, prefix, int(RENDER_DPI), first=page_num, last=page_num, single=True,
             timeout=self.render_timeout_sec,
-            check=True,
         )
         out_png = prefix + ".png"
         if not os.path.exists(out_png):
@@ -384,18 +382,12 @@ class WorkspaceManager:
         return cached
 
     def _batch_render_remaining(self, pdf_path: str, art_pages_dir: str, page_count: int) -> None:
-        if page_count <= 1 or not shutil.which("pdftoppm"):
+        if page_count <= 1 or not tools.can_render_pages():
             return
         os.makedirs(art_pages_dir, exist_ok=True)
         prefix = os.path.join(art_pages_dir, "batch")
         try:
-            subprocess.run(
-                ["pdftoppm", "-png", "-r", RENDER_DPI, "-f", "2", "-l", str(page_count), pdf_path, prefix],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=30,
-                check=False,
-            )
+            tools.render_pages(pdf_path, prefix, int(RENDER_DPI), first=2, last=page_count, timeout=30)
             for fn in os.listdir(art_pages_dir):
                 m = re.fullmatch(r"batch-(\d+)\.png", fn)
                 if m:
@@ -475,7 +467,7 @@ class WorkspaceManager:
                 is_web=True,
             )
             art_list: List[Dict[str, Any]] = []
-            has_pdftoppm = bool(shutil.which("pdftoppm"))
+            has_pdftoppm = tools.can_render_pages()
             for idx, art in enumerate(res.artifacts):
                 art_id = f"a{idx}"
                 has_pdf = bool(art.pdf_path and os.path.exists(art.pdf_path))
@@ -564,8 +556,8 @@ class WorkspaceManager:
         cached = os.path.join(art_pages_dir, f"p-{page_num}.png")
         if os.path.exists(cached):
             return cached
-        if not shutil.which("pdftoppm"):
-            raise RuntimeError("pdftoppm is not installed on the server.")
+        if not tools.can_render_pages():
+            raise RuntimeError("No PDF page renderer (pdftoppm or pypdfium2) is installed on the server.")
         return self._render_single_page(art["pdf_path"], art_pages_dir, page_num)
 
     def get_download_payload(self, job_id: str, owner_hash: str, target: str) -> tuple[str, str, bytes]:

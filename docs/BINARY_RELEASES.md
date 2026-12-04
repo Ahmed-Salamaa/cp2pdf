@@ -9,7 +9,6 @@ CP2PDF builds single-file executables containing Python, CLI, TUI (`windows-curs
 | Target Artifact | Runner | Architecture |
 |---|---|---|
 | `cp2pdf-linux-x86_64` | `ubuntu-latest` | Linux x86_64 |
-| `cp2pdf-linux-arm64` | `ubuntu-24.04-arm` | Linux ARM64 |
 | `cp2pdf-windows-x86_64.exe` | `windows-latest` | Windows x86_64 |
 | `cp2pdf-macos-arm64` | `macos-latest` | macOS Apple Silicon |
 | `cp2pdf-2.0.0-1-any.pkg.tar.zst` | `archlinux:latest` container | Arch Linux (`any`) |
@@ -24,7 +23,7 @@ CP2PDF builds single-file executables containing Python, CLI, TUI (`windows-curs
    git tag v2.0.0
    git push origin v2.0.0
    ```
-3. [release-binaries.yml](../.github/workflows/release-binaries.yml) builds all 4 binaries in parallel, smoke-tests each executable (`--help` and `presets`), computes `SHA256SUMS.txt`, and publishes a GitHub Release automatically.
+3. [release-binaries.yml](../.github/workflows/release-binaries.yml) builds the lite and full binaries for each OS in parallel, smoke-tests each executable (`--help` and `presets`), computes `SHA256SUMS.txt`, and publishes a GitHub Release automatically.
 4. You can also run **Build & Release Standalone Binaries** manually via `workflow_dispatch` to download test artifacts without tagging.
 
 ---
@@ -38,8 +37,21 @@ python packaging/build_binary.py
 
 Outputs are placed in `dist/` alongside `<binary>.sha256`.
 
-### Runtime System Note
-Each standalone binary bundles Python, PyQt5, and all CP2PDF modules/assets, while external document compilers (`pdflatex`, `pandoc`, `rsvg-convert`, `pdftoppm`) are invoked from your system `PATH` when compiling PDFs.
+### Two variants
+
+| Variant | Contents |
+|---|---|
+| `cp2pdf-<os>-x86_64` / `-arm64` (lite) | Python, PyQt5 and the app. Uses `pdflatex`, `pandoc`, `rsvg-convert` and `pdftoppm` from your `PATH`. |
+| `...-full` | Lite plus bundled Tectonic and Pandoc (in `bin/`), and Python fallbacks (`pypdfium2` for page previews, `svglib` for SVG). |
+
+Build the full variant locally by putting `tectonic` and `pandoc` in a folder and running:
+
+```bash
+pip install ".[bundle]"
+python packaging/build_binary.py --tools-dir ./tools
+```
+
+At startup the app adds the bundled `bin/` folder to `PATH` (`cp2pdf.core.tools.setup_bundled_path`). A system TeX engine is used when present; otherwise Tectonic is used, which downloads LaTeX packages on its first run.
 
 ---
 

@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from cp2pdf.core import tools
 from cp2pdf.core.pipeline import BuildResult, run_build_pipeline
 from cp2pdf.core.profile import BuildProfile
 
@@ -163,17 +164,15 @@ class PdfPreviewPane(QtWidgets.QWidget):
         self._page_images = []
         self._current_page_idx = 0
 
-        if not shutil.which("pdftoppm"):
-            self.page_canvas.setText(f"PDF ready at:\n{pdf_path}\n(Install poppler 'pdftoppm' for inline page previews.)")
+        if not tools.can_render_pages():
+            self.page_canvas.setText(f"PDF ready at:\n{pdf_path}\n(Install poppler 'pdftoppm' or pypdfium2 for inline page previews.)")
             return
 
         prefix = os.path.join(self._temp_render_dir, "page")
-        subprocess.run(
-            ["pdftoppm", "-png", "-r", "130", pdf_path, prefix],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        try:
+            tools.render_pages(pdf_path, prefix, 130)
+        except Exception:
+            pass
         imgs = sorted(
             os.path.join(self._temp_render_dir, f)
             for f in os.listdir(self._temp_render_dir)

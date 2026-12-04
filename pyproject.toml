@@ -19,7 +19,8 @@ dependencies = [
 [project.optional-dependencies]
 gui = ["PyQt5>=5.15"]
 web = ["gunicorn>=21.0"]
-bundle = ["pyinstaller>=6.0", "PyQt5>=5.15"]
+full = ["pypdfium2>=4.0", "pillow>=9.0", "svglib>=1.5", "reportlab>=4.0"]
+bundle = ["pyinstaller>=6.0", "PyQt5>=5.15", "pypdfium2>=4.0", "pillow>=9.0", "svglib>=1.5", "reportlab>=4.0"]
 
 [project.scripts]
 cp2pdf = "cp2pdf.main:run_app"

@@ -17,12 +17,28 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact_name: cp2pdf-linux-x86_64
-        # - os: ubuntu-24.04-arm
-        #   artifact_name: cp2pdf-linux-arm64
+            full: false
+          - os: ubuntu-latest
+            artifact_name: cp2pdf-linux-x86_64-full
+            full: true
+            tectonic_asset: x86_64-unknown-linux-musl.tar.gz
+            pandoc_asset: linux-amd64.tar.gz
           - os: windows-latest
             artifact_name: cp2pdf-windows-x86_64
+            full: false
+          - os: windows-latest
+            artifact_name: cp2pdf-windows-x86_64-full
+            full: true
+            tectonic_asset: x86_64-pc-windows-msvc.zip
+            pandoc_asset: windows-x86_64.zip
           - os: macos-latest
             artifact_name: cp2pdf-macos-arm64
+            full: false
+          - os: macos-latest
+            artifact_name: cp2pdf-macos-arm64-full
+            full: true
+            tectonic_asset: aarch64-apple-darwin.tar.gz
+            pandoc_asset: arm64-macOS.zip
 
     runs-on: ${{ matrix.os }}
 
@@ -53,12 +69,58 @@ jobs:
             build-essential
 
       - name: Install Dependencies & PyInstaller
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install . pyinstaller PyQt5
+          if [ "${{ matrix.full }}" = "true" ]; then
+            pip install ".[full]" pyinstaller PyQt5
+          else
+            pip install . pyinstaller PyQt5
+          fi
+
+      - name: Download Tectonic and Pandoc (full build only)
+        if: matrix.full
+        shell: bash
+        env:
+          TECTONIC_VERSION: "0.17.0"
+          PANDOC_VERSION: "3.14"
+        run: |
+          mkdir -p tools dl
+          cd dl
+          curl -fsSL -o tectonic.pkg "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40${TECTONIC_VERSION}/tectonic-${TECTONIC_VERSION}-${{ matrix.tectonic_asset }}"
+          curl -fsSL -o pandoc.pkg "https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-${{ matrix.pandoc_asset }}"
+          mkdir tec pan
+          case "${{ matrix.tectonic_asset }}" in
+            *.zip) unzip -q tectonic.pkg -d tec ;;
+            *) tar xzf tectonic.pkg -C tec ;;
+          esac
+          case "${{ matrix.pandoc_asset }}" in
+            *.zip) unzip -q pandoc.pkg -d pan ;;
+            *) tar xzf pandoc.pkg -C pan ;;
+          esac
+          find tec -type f \( -name tectonic -o -name tectonic.exe \) -exec cp {} ../tools/ \;
+          find pan -type f \( -name pandoc -o -name pandoc.exe \) -exec cp {} ../tools/ \;
+          chmod +x ../tools/* || true
+          ls -la ../tools
 
       - name: Build Standalone Binary
-        run: python packaging/build_binary.py --name ${{ matrix.artifact_name }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.full }}" = "true" ]; then
+            python packaging/build_binary.py --name ${{ matrix.artifact_name }} --tools-dir tools
+          else
+            python packaging/build_binary.py --name ${{ matrix.artifact_name }}
+          fi
+
+      - name: Test real PDF build (full build only)
+        if: matrix.full
+        shell: bash
+        run: |
+          # Real end-to-end build using the tools shipped inside the binary.
+          BIN=$(ls dist/${{ matrix.artifact_name }}*)
+          "$BIN" build samples/sample_repo -o out --format pdf
+          ls -la out
+          test -n "$(ls out/*.pdf)"
 
       - name: Upload Binary Artifact
         uses: actions/upload-artifact@v4
@@ -117,4 +179,4 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/cp2pdf-*
-            release-assets/SHA256SUMS.txt
+          # release-assets/SHA256SUMS.txt
