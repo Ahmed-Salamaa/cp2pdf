@@ -10,15 +10,17 @@ You can use it from the terminal, a terminal UI, a desktop app, or a web app. Th
 
 ## Screenshots
 
-**Web app**
+| Web app |
+|:---:|
+| <img src="docs/screenshots/web-home.png" alt="Web app home"> |
 
-![Web app home](docs/screenshots/web-home.png)
+| Web studio with PDF preview |
+|:---:|
+| <img src="docs/screenshots/web-studio.png" alt="Web studio"> |
 
-![Web studio with compiled PDF preview](docs/screenshots/web-studio.png)
-
-**Desktop app**
-
-![Desktop app](docs/screenshots/desktop-gui.png)
+| Desktop app |
+|:---:|
+| <img src="docs/screenshots/desktop-gui.png" alt="Desktop app"> |
 
 **Sample output:** [samples/CP_Template_Sample.pdf](samples/CP_Template_Sample.pdf)
 
