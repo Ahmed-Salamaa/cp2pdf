@@ -20,9 +20,7 @@ You can use it from the terminal, a terminal UI, a desktop app, or a web app. Th
 
 ![Desktop app](docs/screenshots/desktop-gui.png)
 
-**Output PDF**
-
-<img src="docs/screenshots/pdf-output.png" alt="Generated PDF page" width="450">
+**Sample output:** [samples/CP_Template_Sample.pdf](samples/CP_Template_Sample.pdf)
 
 ## Install
 
