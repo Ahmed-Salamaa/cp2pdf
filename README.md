@@ -8,6 +8,22 @@ It reads C++, C, Python, Java, Rust, Go, Markdown, inline SVG, LaTeX and PDF fil
 
 You can use it from the terminal, a terminal UI, a desktop app, or a web app. They all share the same settings.
 
+## Screenshots
+
+**Web app**
+
+![Web app home](docs/screenshots/web-home.png)
+
+![Web studio with compiled PDF preview](docs/screenshots/web-studio.png)
+
+**Desktop app**
+
+![Desktop app](docs/screenshots/desktop-gui.png)
+
+**Output PDF**
+
+<img src="docs/screenshots/pdf-output.png" alt="Generated PDF page" width="450">
+
 ## Install
 
 ### Prebuilt binaries (easiest)

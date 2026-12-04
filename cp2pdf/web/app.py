@@ -359,7 +359,7 @@ class CP2PDFWebApp:
     ) -> List[bytes]:
         tools = {
             t: bool(shutil.which(t))
-            for t in ("pdflatex", "xelatex", "lualatex", "tectonic", "pandoc", "rsvg-convert", "pdftoppm")
+            for t in ("pdflatex", "xelatex", "lualatex", "pandoc", "rsvg-convert", "pdftoppm")
         }
         stats = self.manager.get_server_stats()
         return self._json(
