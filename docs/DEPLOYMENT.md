@@ -34,7 +34,7 @@ CP2PDF automatically loads a `.env` file from your working directory (or `CP2PDF
 docker compose up --build -d
 ```
 
-The included [Dockerfile](../Dockerfile) bundles Python 3.12, `pandoc`, `librsvg2-bin`, `poppler-utils`, `texlive-latex-extra`, `texlive-xetex`, `texlive-luatex`, and `gunicorn`, persisting workspaces on `/data/cp2pdf_workspaces`.
+The included [Dockerfile](../Dockerfile) bundles Python 3.12, `pandoc`, `librsvg2-bin`, `poppler-utils`, `texlive-latex-extra`, `lmodern`, `texlive-xetex`, `texlive-luatex`, and `gunicorn`, persisting workspaces on `/data/cp2pdf_workspaces`. Note that because CP2PDF requires system TeX/Pandoc binaries and persistent SQLite/workspace storage, it requires a container or VM host (not serverless platforms like Vercel).
 
 ---
 

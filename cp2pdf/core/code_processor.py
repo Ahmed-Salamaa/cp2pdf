@@ -11,6 +11,7 @@ from collections import OrderedDict
 from typing import Tuple
 
 from cp2pdf.core.profile import CodeConfig
+from cp2pdf.core.unicode_utils import sanitize_text_for_pdflatex
 
 _C_COMMENT_RE = re.compile(
     r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
@@ -86,7 +87,12 @@ def compute_kactl_hash(code_text: str, ext: str = ".cpp") -> str:
     return digest
 
 
-def preprocess_code_file(src_path: str, build_dir: str, code_cfg: CodeConfig) -> Tuple[str, dict]:
+def preprocess_code_file(
+    src_path: str,
+    build_dir: str,
+    code_cfg: CodeConfig,
+    ascii_safe: bool = False,
+) -> Tuple[str, dict]:
     """
     Create a build-dir copy if stripping options are active, and compute line count + KACTL hash.
     Never mutates the original source file.
@@ -121,6 +127,10 @@ def preprocess_code_file(src_path: str, build_dir: str, code_cfg: CodeConfig) ->
 
     lines = [ln for ln in text.splitlines() if ln.strip() != ""]
     line_count = len(lines) if text.strip() else 0
+
+    if ascii_safe and not text.isascii():
+        text = sanitize_text_for_pdflatex(text, for_listings=True)
+        modified = True
 
     meta = {
         "lines": line_count,

@@ -75,11 +75,12 @@ def _prepare_files(
     total_lines = 0
     pre_code_files: List[str] = []
 
+    ascii_safe = profile.project.latex_engine == "pdflatex"
     for fpath in files:
         if fpath.lower().endswith(DOC_EXTENSIONS):
             pre_code_files.append(fpath)
         else:
-            proc_p, meta = preprocess_code_file(fpath, build_dir, profile.code)
+            proc_p, meta = preprocess_code_file(fpath, build_dir, profile.code, ascii_safe=ascii_safe)
             code_meta[fpath] = meta
             code_meta[proc_p] = meta
             total_lines += int(meta.get("lines", 0))
@@ -91,6 +92,7 @@ def _prepare_files(
         content_cfg=profile.content,
         pandoc_timeout_sec=pandoc_timeout_sec,
         svg_timeout_sec=svg_timeout_sec,
+        ascii_safe=ascii_safe,
     )
     return processed, code_meta, total_lines
 

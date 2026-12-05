@@ -1,18 +1,23 @@
 # CP2PDF
 
 [![CI](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/ci.yml/badge.svg)](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/ci.yml)
+[![Release Binaries](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/release-binaries.yml/badge.svg)](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/release-binaries.yml)
+
+> **Online Web Studio:** https://cp2pdf.com *(coming soon — run locally with `cp2pdf web` or Docker in the meantime)*
 
 Turn a folder of competitive programming code and notes into a single PDF team reference document.
 
-It reads C++, C, Python, Java, Rust, Go, Markdown, inline SVG, LaTeX and PDF files, then builds a syntax-highlighted LaTeX document with a table of contents.
+It reads C++, C, Python, Java, Rust, Go, Markdown, inline SVG, LaTeX and PDF files, then builds a syntax-highlighted LaTeX document with a table of contents, KACTL verification hashes, and page budget tracking.
 
-You can use it from the terminal, a terminal UI, a desktop app, or a web app. They all share the same settings.
+Use it from the **terminal UI**, **desktop app**, **web app**, or **CLI** — all backed by the same JSON profile.
 
 ## Screenshots
 
-| Web app | Web studio | Desktop app |
+| Web app | Web studio | Terminal UI |
 |:---:|:---:|:---:|
-| <img src="docs/screenshots/web-home.png" alt="Web app home" width="300"> | <img src="docs/screenshots/web-studio.png" alt="Web studio" width="300"> | <img src="docs/screenshots/desktop-gui.png" alt="Desktop app" width="300"> |
+| <img src="docs/screenshots/web-home.png" alt="Web app home" width="300"> | <img src="docs/screenshots/web-studio.png" alt="Web studio" width="300"> | <img src="docs/screenshots/tui-studio.png" alt="Terminal UI" width="300"> |
+| **Desktop app (Light)** | **Desktop app (Dark + PDF)** | **Live `.tex` + Classic KACTL** |
+| <img src="docs/screenshots/desktop-gui.png" alt="Desktop app" width="300"> | <img src="docs/screenshots/desktop-gui-dark.png" alt="Desktop app dark mode" width="300"> | <img src="docs/screenshots/desktop-gui-live-tex.png" alt="Desktop app Live LaTeX" width="300"> |
 
 **Sample output:** [samples/CP_Template_Sample.pdf](samples/CP_Template_Sample.pdf)
 
@@ -24,27 +29,25 @@ Download from the [Releases](https://github.com/Ahmed-Salamaa/cp2pdf/releases) p
 
 | File | What it is | Size |
 |---|---|---|
-| `cp2pdf-<system>-full` | Everything included. Nothing else to install. | about 200 MB |
-| `cp2pdf-<system>` | Smaller. You must install TeX Live, Pandoc, librsvg and Poppler yourself. | about 80 MB |
+| `cp2pdf-<system>-full` | Everything included (Tectonic, Pandoc, Python fallbacks). Nothing else to install. | about 200 MB |
+| `cp2pdf-<system>` | Smaller. Uses TeX Live, Pandoc, librsvg and Poppler from your system `PATH`. | about 80 MB |
 
-Pick **full** if you are not sure. It needs internet the first time you build a PDF, because it downloads the LaTeX packages it uses. After that it works offline.
+Pick **full** if you are not sure. It needs internet the first time you build a PDF so Tectonic can download the LaTeX packages it uses; after that it works offline.
 
-Both versions include the desktop app. Run the file with no arguments for the terminal UI, or add `gui` for the desktop app, for example `./cp2pdf-linux-x86_64-full gui`.
+Both versions include the desktop app. Run with no arguments for the terminal UI, or add `gui` for the desktop app (for example `./cp2pdf-linux-x86_64-full gui`).
 
-### From source
-
-**Arch Linux**
+### Arch Linux
 
 ```bash
 bash packaging/arch/build_arch_pkg.sh
 sudo pacman -U dist/cp2pdf-*.pkg.tar.*
 ```
 
-This installs `cp2pdf`, `cp2pdf-gui`, `cp2pdf-web` and all dependencies.
+This installs `cp2pdf`, `cp2pdf-gui`, `cp2pdf-web`, desktop launcher, and all TeX/Pandoc/Qt dependencies.
 
 The release page also has a ready-made `cp2pdf-*.pkg.tar.zst` for `sudo pacman -U`.
 
-**Any system with Python 3.8+**
+### From source (`pip`, Python 3.8+)
 
 Install these tools first:
 
@@ -65,8 +68,8 @@ pip install ".[gui]"     # also the PyQt5 desktop app
 ## Use
 
 ```bash
-cp2pdf                                   # terminal UI
-cp2pdf gui                               # desktop app
+cp2pdf                                   # 9-tab terminal UI
+cp2pdf gui                               # PyQt5 desktop app
 cp2pdf web --open                        # web app at http://127.0.0.1:8000
 cp2pdf build ./my-notebook -o ./out      # build without any UI
 cp2pdf presets                           # list built-in presets
@@ -84,11 +87,11 @@ Try it on the included sample:
 cp2pdf build samples/sample_repo -o ./out --preset icpc_world_finals
 ```
 
-Run `cp2pdf build --help` for all options (engine, columns, font size, orientation, title, team, and more).
+Run `cp2pdf build --help` for all options (`--engine`, `--columns`, `--font-size`, `--orientation`, `--split`, `--title`, `--team`, `--hashes`, and more).
 
 ## Settings
 
-Everything about the document is controlled by a profile: page size, columns, fonts, cover page, headers and footers, code theme and more. Start from a preset, or save and reload your own JSON file with `--profile`.
+Everything about the document is controlled by a profile across 9 categories (Project, Cover, TOC, Page & Grid, Typography, Sections, Header/Footer, Code & Hash, Content & Hooks). Start from a preset (`default`, `icpc_world_finals`, `classic_kactl`, `study_handbook`, `print_ink_saver`), or save and reload your own JSON file with `--profile`.
 
 ## Web app and hosting
 
@@ -99,7 +102,7 @@ gunicorn --bind 0.0.0.0:8000 --workers 2 --threads 4 --timeout 360 cp2pdf.web.ws
 
 ### Docker
 
-The `Dockerfile` includes everything (TeX Live, Pandoc, librsvg, Poppler), so you only need Docker:
+The `Dockerfile` includes everything (TeX Live + Latin Modern, Pandoc, librsvg, Poppler), so you only need Docker:
 
 ```bash
 docker build -t cp2pdf .
@@ -114,20 +117,20 @@ Or with Docker Compose:
 docker compose up -d
 ```
 
-The first build is slow because TeX Live is large (over 1 GB image).
-
-The web app needs TeX Live and Pandoc on the host, so it cannot run on serverless platforms such as Vercel.
+The first build is slow because TeX Live is large (over 1 GB image). The web app needs TeX Live and Pandoc on the host, so it cannot run on serverless platforms such as Vercel.
 
 ## Docs
 
-- [User guide](docs/USER_GUIDE.md)
-- [Customization reference](docs/CUSTOMIZATION_REFERENCE.md)
-- [Deployment](docs/DEPLOYMENT.md)
-- [REST API](docs/API.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Binary releases](docs/BINARY_RELEASES.md)
-- [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
+| Guide | What it covers |
+|---|---|
+| [User guide](docs/USER_GUIDE.md) | Web Studio, Desktop GUI, 9-Tab TUI, CLI, and GitHub import |
+| [Customization reference](docs/CUSTOMIZATION_REFERENCE.md) | All 9 categories, `BuildProfile` options, presets, tokens, and hooks |
+| [Deployment](docs/DEPLOYMENT.md) | Docker, Gunicorn, `.env` quotas, and VPS / cloud hosting |
+| [REST API](docs/API.md) | Multi-user API endpoints, sessions, rate limits, and `curl` examples |
+| [Architecture](docs/ARCHITECTURE.md) | Pipeline internals, caching, `pdflatex` UTF-8 handling, and SQLite WAL |
+| [Binary releases](docs/BINARY_RELEASES.md) | Lite vs Full standalone binaries, Tectonic fallback, and Arch PKGBUILD |
+| [Contributing](CONTRIBUTING.md) | Development setup and running tests |
+| [Changelog](CHANGELOG.md) | Version history |
 
 ## License
 

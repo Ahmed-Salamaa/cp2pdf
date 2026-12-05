@@ -73,6 +73,29 @@ class TestAdvancedPipeline(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(os.path.exists(os.path.join(cli_out, "CP_Template.pdf")))
 
+    def test_pdflatex_sanitizes_unicode_emojis_and_bullets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            out = os.path.join(tmp, "out")
+            os.makedirs(repo)
+            with open(os.path.join(repo, "settings.txt"), "w", encoding="utf-8") as f:
+                f.write("Run In Terminal: ✔️\nSave All Files Before Run: ✔️\nBox: ┌───┐\n")
+            with open(os.path.join(repo, "fast.cpp"), "w", encoding="utf-8") as f:
+                f.write("// 🚀 Fast IO ✅\n#include <iostream>\nint main() { return 0; }\n")
+            with open(os.path.join(repo, "notes.md"), "w", encoding="utf-8") as f:
+                f.write("# Notes\n\n- Run In Terminal: ✔️\n\n```cpp\n// ✔️ inside fence\nint x = 1;\n```\n")
+
+            p = get_preset_profile("default")
+            p.project.target_dir = repo
+            p.project.output_dir = out
+            p.project.latex_engine = "pdflatex"
+            p.project.passes = 1
+            res = run_build_pipeline(p)
+            self.assertTrue(res.success, res.log_text)
+            self.assertEqual(len(res.artifacts), 1)
+            self.assertTrue(os.path.exists(res.artifacts[0].pdf_path))
+            self.assertGreaterEqual(res.artifacts[0].page_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
