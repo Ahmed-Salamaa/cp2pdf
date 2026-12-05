@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Tuple
 
 from cp2pdf.config import LANGUAGE_BY_EXT
 from cp2pdf.core.profile import BuildProfile, CODE_THEME_PALETTES, ItemOverride, latex_escape
+from cp2pdf.core.unicode_utils import sanitize_tex_for_pdflatex
 
 
 _UNSAFE_TEX_COMMANDS_RE = re.compile(
@@ -162,6 +163,10 @@ def _build_font_packages(profile: BuildProfile) -> str:
             lines.append(rf"\setmonofont{{{typo.custom_mono_font.strip()}}}")
     else:
         lines.append(r"\usepackage[utf8]{inputenc}")
+        lines.append(
+            r"\IfFileExists{lmodern.sty}{\IfFileExists{fontenc.sty}{\usepackage[T1]{fontenc}}{}\usepackage{lmodern}}"
+            r"{\DeclareTextSymbolDefault{\textbullet}{OMS}}"
+        )
 
     fc = typo.font_family
     if fc == "Computer Modern Sans":
@@ -727,6 +732,8 @@ def generate_master_tex(
                         if ov.notes_before.strip():
                             f.write(f"\\par\\noindent{{\\small\\itshape {latex_escape(ov.notes_before.strip())}}}\\par\\smallskip\n")
                         safe_raw_tex = sanitize_untrusted_tex(tex_content) if safe_mode else tex_content
+                        if profile.project.latex_engine == "pdflatex":
+                            safe_raw_tex = sanitize_tex_for_pdflatex(safe_raw_tex)
                         f.write(safe_raw_tex + "\n")
 
                 elif proc_lower.endswith('.pdf'):

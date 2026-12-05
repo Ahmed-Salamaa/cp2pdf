@@ -13,6 +13,7 @@ from typing import List, Optional
 
 from cp2pdf.core import tools
 from cp2pdf.core.profile import ContentConfig
+from cp2pdf.core.unicode_utils import sanitize_tex_for_pdflatex
 
 _FENCE_SPLIT_RE = re.compile(r'(^```[^\n]*\n[\s\S]*?^```[ \t]*$|^~~~[^\n]*\n[\s\S]*?^~~~[ \t]*$)', re.MULTILINE)
 _HEADER_BEFORE_RE = re.compile(r'([^\n])\n(#{1,6}[ \t]+.*)', re.MULTILINE)
@@ -118,6 +119,7 @@ def convert_markdown_files(
     content_cfg: Optional[ContentConfig] = None,
     pandoc_timeout_sec: Optional[int] = None,
     svg_timeout_sec: Optional[int] = None,
+    ascii_safe: bool = False,
 ) -> List[str]:
     """
     Convert `.md` files in selected_files into LaTeX fragments inside build_dir via Pandoc,
@@ -134,7 +136,7 @@ def convert_markdown_files(
 
             cache_key = hashlib.sha256(
                 raw_bytes
-                + f"|{cfg.md_shift_headings}|{cfg.md_strip_heading_numbers}|{cfg.md_convert_svg}|{file_path}".encode("utf-8")
+                + f"|{cfg.md_shift_headings}|{cfg.md_strip_heading_numbers}|{cfg.md_convert_svg}|{ascii_safe}|{file_path}".encode("utf-8")
             ).hexdigest()[:20]
 
             base_name = os.path.splitext(os.path.basename(file_path))[0]
@@ -190,6 +192,13 @@ def convert_markdown_files(
 
             try:
                 subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=pandoc_timeout_sec)
+                if ascii_safe:
+                    with open(tex_out_path, 'r', encoding='utf-8', errors='replace') as tf:
+                        frag_raw = tf.read()
+                    frag_clean = sanitize_tex_for_pdflatex(frag_raw)
+                    if frag_clean != frag_raw:
+                        with open(tex_out_path, 'w', encoding='utf-8') as tf:
+                            tf.write(frag_clean)
                 processed_files.append(tex_out_path)
                 # Store relocatable copy atomically in cache
                 try:

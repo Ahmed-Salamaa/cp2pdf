@@ -27,6 +27,7 @@ HIDDEN_IMPORTS = [
     "cp2pdf.resources",
     "cp2pdf.env",
     "cp2pdf.core.tools",
+    "cp2pdf.core.unicode_utils",
 ]
 
 # Python fallbacks bundled only in the full release (page previews and SVG conversion).
