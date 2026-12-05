@@ -27,6 +27,7 @@ jobs:
             texlive-latex-recommended \
             texlive-latex-extra \
             texlive-fonts-recommended \
+            lmodern \
             libegl1 \
             libxkbcommon-x11-0 \
             libxcb-icccm4 \

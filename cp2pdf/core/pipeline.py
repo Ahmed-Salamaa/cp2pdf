@@ -16,6 +16,7 @@ from cp2pdf.core.pdf_compiler import CompileOutcome, compile_pdf
 from cp2pdf.core.profile import BuildProfile
 from cp2pdf.core.scanner import flatten_selected_files, scan_directory
 from cp2pdf.core.tex_builder import generate_master_tex
+from cp2pdf.core.unicode_utils import make_ascii_filename
 from cp2pdf.env import resolve_timeout
 
 
@@ -69,6 +70,8 @@ def _prepare_files(
     profile: BuildProfile,
     pandoc_timeout_sec: Optional[int] = None,
     svg_timeout_sec: Optional[int] = None,
+    repo_root: Optional[str] = None,
+    diagnostics: Optional[List[str]] = None,
 ) -> Tuple[List[str], Dict[str, dict], int]:
     """Preprocess code files (strip/hash/line-count) and convert markdown files."""
     code_meta: Dict[str, dict] = {}
@@ -78,7 +81,12 @@ def _prepare_files(
     ascii_safe = profile.project.latex_engine == "pdflatex"
     for fpath in files:
         if fpath.lower().endswith(DOC_EXTENSIONS):
-            pre_code_files.append(fpath)
+            if ascii_safe and not fpath.lower().endswith(".md") and not fpath.isascii():
+                staged = os.path.join(build_dir, make_ascii_filename(os.path.basename(fpath), fpath))
+                shutil.copy2(fpath, staged)
+                pre_code_files.append(staged)
+            else:
+                pre_code_files.append(fpath)
         else:
             proc_p, meta = preprocess_code_file(fpath, build_dir, profile.code, ascii_safe=ascii_safe)
             code_meta[fpath] = meta
@@ -93,6 +101,8 @@ def _prepare_files(
         pandoc_timeout_sec=pandoc_timeout_sec,
         svg_timeout_sec=svg_timeout_sec,
         ascii_safe=ascii_safe,
+        repo_root=repo_root,
+        diagnostics=diagnostics,
     )
     return processed, code_meta, total_lines
 
@@ -116,7 +126,12 @@ def generate_preview_tex_string(
         build_dir = os.path.join(tmp, "build")
         os.makedirs(build_dir, exist_ok=True)
         processed, code_meta, total_lines = _prepare_files(
-            chosen, build_dir, profile, pandoc_timeout_sec=pandoc_to, svg_timeout_sec=svg_to
+            chosen,
+            build_dir,
+            profile,
+            pandoc_timeout_sec=pandoc_to,
+            svg_timeout_sec=svg_to,
+            repo_root=target_dir,
         )
         master_tex = os.path.join(tmp, "master.tex")
         generate_master_tex(
@@ -207,9 +222,19 @@ def run_build_pipeline(
             sub_profile = profile.clone()
             sub_profile.cover.cover_title = job_title
 
+            prep_diags: List[str] = []
             processed, code_meta, subset_lines = _prepare_files(
-                file_subset, build_dir, sub_profile, pandoc_timeout_sec=pandoc_to, svg_timeout_sec=svg_to
+                file_subset,
+                build_dir,
+                sub_profile,
+                pandoc_timeout_sec=pandoc_to,
+                svg_timeout_sec=svg_to,
+                repo_root=target_dir,
+                diagnostics=prep_diags,
             )
+            for msg in prep_diags:
+                result.warnings.append(msg)
+                _emit(f"WARNING: {msg}")
             result.total_lines += subset_lines
 
             tex_work_path = os.path.join(temp_env, f"{out_stem}.tex")
@@ -257,7 +282,11 @@ def run_build_pipeline(
                         shutil.copy2(outcome.log_path, fail_log)
                         art.log_path = fail_log
                         _emit(f"Compilation failed for {label}. Log saved to: {fail_log}")
-                    if outcome.stdout_tail:
+                    for err_line in outcome.errors[:5]:
+                        _emit(f"ERROR: {err_line}")
+                    if outcome.diagnostic_summary:
+                        logs.append(outcome.diagnostic_summary)
+                    elif outcome.stdout_tail:
                         logs.append(outcome.stdout_tail)
 
             result.artifacts.append(art)

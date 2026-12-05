@@ -11,7 +11,11 @@ from collections import OrderedDict
 from typing import Tuple
 
 from cp2pdf.core.profile import CodeConfig
-from cp2pdf.core.unicode_utils import sanitize_text_for_pdflatex
+from cp2pdf.core.unicode_utils import (
+    make_ascii_filename,
+    sanitize_text_for_pdflatex,
+    strip_control_chars,
+)
 
 _C_COMMENT_RE = re.compile(
     r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
@@ -103,8 +107,8 @@ def preprocess_code_file(
     ext = os.path.splitext(src_path)[1].lower()
     code_hash = compute_kactl_hash(raw_text, ext=ext)
 
-    text = raw_text
-    modified = False
+    text = strip_control_chars(raw_text)
+    modified = (text != raw_text)
 
     if code_cfg.strip_pragma_once:
         new_text = re.sub(r'^[ \t]*#pragma[ \t]+once[ \t]*\r?\n?', '', text, flags=re.MULTILINE)
@@ -128,7 +132,7 @@ def preprocess_code_file(
     lines = [ln for ln in text.splitlines() if ln.strip() != ""]
     line_count = len(lines) if text.strip() else 0
 
-    if ascii_safe and not text.isascii():
+    if ascii_safe and (not text.isascii() or not src_path.isascii()):
         text = sanitize_text_for_pdflatex(text, for_listings=True)
         modified = True
 
@@ -141,9 +145,8 @@ def preprocess_code_file(
     if not modified:
         return src_path, meta
 
-    hash_suffix = hashlib.md5(src_path.encode("utf-8", errors="replace")).hexdigest()[:6]
-    base_name = os.path.basename(src_path)
-    out_path = os.path.join(build_dir, f"{hash_suffix}_{base_name}")
+    safe_name = make_ascii_filename(os.path.basename(src_path), src_path)
+    out_path = os.path.join(build_dir, safe_name)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(text)
     return out_path, meta

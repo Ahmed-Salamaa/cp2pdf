@@ -10,16 +10,19 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 from cp2pdf.core import tools
 from cp2pdf.core.github_fetcher import fetch_github_repo
+from cp2pdf.core.md_converter import cleanup_md_cache
 from cp2pdf.core.pipeline import BuildResult, generate_preview_tex_string, run_build_pipeline
 from cp2pdf.core.profile import BuildProfile, get_preset_profile
 from cp2pdf.core.scanner import flatten_selected_files, scan_directory, serialize_tree
-from cp2pdf.env import resolve_timeout
+from cp2pdf.env import redact_server_paths, resolve_timeout
 from cp2pdf.resources import get_resource_path
 from cp2pdf.web.db import StateDB
 
@@ -103,7 +106,14 @@ class WorkspaceManager:
         os.makedirs(self.jobs_dir, exist_ok=True)
 
         self.max_upload_bytes = int(os.environ.get("CP2PDF_MAX_UPLOAD_MB", "32")) * 1024 * 1024
-        self.retention_seconds = float(os.environ.get("CP2PDF_RETENTION_HOURS", "24")) * 3600
+        if "CP2PDF_RETENTION_MINUTES" in os.environ:
+            self.retention_seconds = float(os.environ.get("CP2PDF_RETENTION_MINUTES", "120")) * 60
+        else:
+            self.retention_seconds = float(os.environ.get("CP2PDF_RETENTION_HOURS", "2")) * 3600
+        self.job_retention_seconds = float(os.environ.get("CP2PDF_JOB_RETENTION_MINUTES", "30")) * 60
+        self.max_jobs_per_project = max(1, int(os.environ.get("CP2PDF_MAX_JOBS_PER_PROJECT", "2")))
+        self.prerender_pages = max(1, int(os.environ.get("CP2PDF_PRERENDER_PAGES", "3")))
+        self.cleanup_interval_sec = max(15.0, float(os.environ.get("CP2PDF_CLEANUP_INTERVAL_SEC", "120")))
         self.max_projects_per_user = int(os.environ.get("CP2PDF_MAX_PROJECTS_PER_USER", "20"))
         self.max_builds_per_min = int(os.environ.get("CP2PDF_MAX_BUILDS_PER_MIN", "12"))
         self.max_active_builds_per_user = int(os.environ.get("CP2PDF_MAX_ACTIVE_BUILDS_PER_USER", "2"))
@@ -114,6 +124,24 @@ class WorkspaceManager:
         self.db = StateDB(os.path.join(self.data_dir, "state.sqlite3"))
         self._build_executor = ThreadPoolExecutor(max_workers=build_threads)
         self._render_executor = ThreadPoolExecutor(max_workers=2)
+        self._maint_lock = threading.Lock()
+        self._last_maintenance_ts = time.monotonic()
+        self._stop_event = threading.Event()
+        self._janitor_thread = threading.Thread(target=self._janitor_loop, name="cp2pdf-janitor", daemon=True)
+        self._janitor_thread.start()
+
+    def _janitor_loop(self) -> None:
+        while not self._stop_event.wait(self.cleanup_interval_sec):
+            try:
+                self.run_maintenance()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        """Stop the background janitor and shut down worker pools cleanly."""
+        self._stop_event.set()
+        self._build_executor.shutdown(wait=False)
+        self._render_executor.shutdown(wait=False)
 
     def _validate_id(self, val: str, kind: str) -> str:
         if not val or not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", val):
@@ -151,27 +179,71 @@ class WorkspaceManager:
             raise PermissionError("Access denied: build job belongs to another user session.")
         return rec
 
-    def cleanup_expired(self, owner_hash: Optional[str] = None) -> None:
-        evict_ids = self.db.collect_evictable_projects(
-            ttl_sec=self.retention_seconds,
-            max_per_owner=self.max_projects_per_user,
-            owner_hash=owner_hash,
-            max_total_bytes=self.max_total_disk_bytes,
-        )
-        for pid in evict_ids:
-            shutil.rmtree(os.path.join(self.projects_dir, pid), ignore_errors=True)
-            self.db.delete_project_meta(pid)
+    def run_maintenance(self, owner_hash: Optional[str] = None) -> Dict[str, int]:
+        """Evict expired/over-quota projects, superseded/expired jobs, orphan dirs, and stale caches."""
+        stats = {"projects_removed": 0, "jobs_removed": 0, "orphans_removed": 0, "md_cache_removed": 0}
+        with self._maint_lock:
+            self._last_maintenance_ts = time.monotonic()
+            # 1. Remove DB rows whose project directory disappeared on disk
+            known_pids = self.db.list_all_project_ids()
+            for pid in known_pids:
+                if not os.path.isdir(os.path.join(self.projects_dir, pid)):
+                    self.db.delete_project_meta(pid)
 
-        # Clean old orphaned job directories
-        import time
-        now = time.time()
-        try:
-            for jname in os.listdir(self.jobs_dir):
-                full = os.path.join(self.jobs_dir, jname)
-                if os.path.isdir(full) and now - os.path.getmtime(full) > self.retention_seconds:
-                    shutil.rmtree(full, ignore_errors=True)
-        except OSError:
-            pass
+            # 2. Evict expired or over-quota projects
+            evict_ids = self.db.collect_evictable_projects(
+                ttl_sec=self.retention_seconds,
+                max_per_owner=self.max_projects_per_user,
+                owner_hash=owner_hash,
+                max_total_bytes=self.max_total_disk_bytes,
+            )
+            for pid in evict_ids:
+                shutil.rmtree(os.path.join(self.projects_dir, pid), ignore_errors=True)
+                self.db.delete_project_meta(pid)
+                stats["projects_removed"] += 1
+
+            # 3. Remove untracked orphan project directories
+            valid_pids = self.db.list_all_project_ids()
+            now = time.time()
+            try:
+                for pname in os.listdir(self.projects_dir):
+                    full = os.path.join(self.projects_dir, pname)
+                    if pname not in valid_pids and os.path.isdir(full) and now - os.path.getmtime(full) > 60.0:
+                        shutil.rmtree(full, ignore_errors=True)
+                        stats["orphans_removed"] += 1
+            except OSError:
+                pass
+
+            # 4. Evict expired, orphaned, stalled, or superseded jobs + stale rate events
+            evict_job_dirs = self.db.cleanup_jobs_and_rates(
+                job_ttl_sec=self.job_retention_seconds,
+                max_per_project=self.max_jobs_per_project,
+            )
+            for jdir in evict_job_dirs:
+                shutil.rmtree(jdir, ignore_errors=True)
+                stats["jobs_removed"] += 1
+
+            # 5. Clean any untracked orphan job directories on disk
+            valid_jids = self.db.list_all_job_ids()
+            try:
+                for jname in os.listdir(self.jobs_dir):
+                    full = os.path.join(self.jobs_dir, jname)
+                    if jname not in valid_jids and os.path.isdir(full) and now - os.path.getmtime(full) > 60.0:
+                        shutil.rmtree(full, ignore_errors=True)
+                        stats["orphans_removed"] += 1
+            except OSError:
+                pass
+
+            # 6. Prune Pandoc / SVG disk cache
+            stats["md_cache_removed"] = cleanup_md_cache(max_age_sec=self.retention_seconds)
+        return stats
+
+    def maybe_run_maintenance(self) -> None:
+        if time.monotonic() - self._last_maintenance_ts >= min(60.0, self.cleanup_interval_sec):
+            self.run_maintenance()
+
+    def cleanup_expired(self, owner_hash: Optional[str] = None) -> None:
+        self.run_maintenance(owner_hash=owner_hash)
 
     def list_projects(self, owner_hash: str) -> List[Dict[str, Any]]:
         rows = self.db.list_owner_projects(owner_hash, limit=self.max_projects_per_user)
@@ -251,8 +323,8 @@ class WorkspaceManager:
             profile.cover.cover_subtitle = source_repo_slug
         profile.project.target_dir = rdir
         profile.project.output_dir = os.path.join(pdir, "out")
-        profile.save_json(self._profile_path(project_id))
 
+        # Store only file metadata in SQLite; styles/profile live in the user's browser.
         sz = _dir_size_bytes(pdir)
         self.db.upsert_project(
             project_id=project_id,
@@ -289,11 +361,34 @@ class WorkspaceManager:
                 with zf.open(m, "r") as src, open(dest, "wb") as dst:
                     shutil.copyfileobj(src, dst)
 
-    def get_project(self, project_id: str, owner_hash: str) -> Dict[str, Any]:
+    def _resolve_project_profile(
+        self,
+        project_id: str,
+        meta: Dict[str, Any],
+        raw_profile: Optional[Dict[str, Any]] = None,
+    ) -> BuildProfile:
+        if raw_profile is not None:
+            profile = BuildProfile.from_dict(raw_profile)
+        elif os.path.isfile(self._profile_path(project_id)):
+            profile = BuildProfile.load_json(self._profile_path(project_id))
+        else:
+            preset_key = meta.get("preset") or "default"
+            profile = get_preset_profile(preset_key)
+            if meta.get("source_repo"):
+                profile.cover.cover_subtitle = meta["source_repo"]
+        profile.project.target_dir = self._repo_dir(project_id)
+        profile.project.output_dir = os.path.join(self._project_dir(project_id), "out")
+        return profile
+
+    def get_project(
+        self,
+        project_id: str,
+        owner_hash: str,
+        raw_profile: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         meta = self._assert_project_access(project_id, owner_hash)
         rdir = self._repo_dir(project_id)
-        profile = BuildProfile.load_json(self._profile_path(project_id))
-        profile.project.target_dir = rdir
+        profile = self._resolve_project_profile(project_id, meta, raw_profile=raw_profile)
         tree = scan_directory(rdir, profile=profile)
         selected = flatten_selected_files(tree)
         out = {
@@ -305,6 +400,25 @@ class WorkspaceManager:
         if meta.get("source_repo"):
             out["source_repo"] = meta["source_repo"]
         return out
+
+    def scan_project(
+        self,
+        project_id: str,
+        owner_hash: str,
+        raw_profile: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Rescan repo files in memory using the browser-supplied profile without writing profile.json."""
+        meta = self._assert_project_access(project_id, owner_hash)
+        rdir = self._repo_dir(project_id)
+        profile = self._resolve_project_profile(project_id, meta, raw_profile=raw_profile)
+        tree = scan_directory(rdir, profile=profile)
+        selected = flatten_selected_files(tree)
+        self.db.touch_project(project_id, title=profile.cover.cover_title)
+        return {
+            "project_id": project_id,
+            "tree": serialize_tree(tree, rdir),
+            "selected_count": len(selected),
+        }
 
     def update_profile(self, project_id: str, owner_hash: str, raw_profile: Dict[str, Any], rescan: bool = True) -> Dict[str, Any]:
         self._assert_project_access(project_id, owner_hash)
@@ -357,11 +471,8 @@ class WorkspaceManager:
         return self.get_project(project_id, owner_hash=owner_hash)
 
     def preview_tex(self, project_id: str, owner_hash: str, raw_profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        self._assert_project_access(project_id, owner_hash)
-        if raw_profile is not None:
-            self.update_profile(project_id, owner_hash, raw_profile, rescan=False)
-        profile = BuildProfile.load_json(self._profile_path(project_id))
-        profile.project.target_dir = self._repo_dir(project_id)
+        meta = self._assert_project_access(project_id, owner_hash)
+        profile = self._resolve_project_profile(project_id, meta, raw_profile=raw_profile)
         tex_src, stats = generate_preview_tex_string(profile, is_web=True)
         return {"tex": tex_src, "stats": stats}
 
@@ -382,12 +493,13 @@ class WorkspaceManager:
         return cached
 
     def _batch_render_remaining(self, pdf_path: str, art_pages_dir: str, page_count: int) -> None:
-        if page_count <= 1 or not tools.can_render_pages():
+        end_page = min(page_count, self.prerender_pages)
+        if end_page <= 1 or not tools.can_render_pages():
             return
         os.makedirs(art_pages_dir, exist_ok=True)
         prefix = os.path.join(art_pages_dir, "batch")
         try:
-            tools.render_pages(pdf_path, prefix, int(RENDER_DPI), first=2, last=page_count, timeout=30)
+            tools.render_pages(pdf_path, prefix, int(RENDER_DPI), first=2, last=end_page, timeout=30)
             for fn in os.listdir(art_pages_dir):
                 m = re.fullmatch(r"batch-(\d+)\.png", fn)
                 if m:
@@ -409,7 +521,7 @@ class WorkspaceManager:
         raw_profile: Optional[Dict[str, Any]] = None,
         client_key: Optional[str] = None,
     ) -> Dict[str, Any]:
-        self._assert_project_access(project_id, owner_hash)
+        meta = self._assert_project_access(project_id, owner_hash)
 
         # Enforce per-user rate limit & concurrent build quota
         rl_key = f"build:{client_key or owner_hash}"
@@ -428,9 +540,6 @@ class WorkspaceManager:
                 retry_after=3,
             )
 
-        if raw_profile is not None:
-            self.update_profile(project_id, owner_hash, raw_profile, rescan=False)
-
         job_id = secrets.token_urlsafe(9)
         job_dir = os.path.join(self.jobs_dir, job_id)
         out_dir = os.path.join(job_dir, "out")
@@ -438,8 +547,7 @@ class WorkspaceManager:
         os.makedirs(out_dir, exist_ok=True)
         os.makedirs(pages_dir, exist_ok=True)
 
-        profile = BuildProfile.load_json(self._profile_path(project_id))
-        profile.project.target_dir = self._repo_dir(project_id)
+        profile = self._resolve_project_profile(project_id, meta, raw_profile=raw_profile)
         profile.project.output_dir = out_dir
 
         profile_path = os.path.join(job_dir, "cp2pdf.profile.json")
@@ -455,13 +563,20 @@ class WorkspaceManager:
         )
 
         aux_cache_dir = self._aux_cache_dir(project_id)
+        redact_pairs = [
+            (job_dir, "<job>"),
+            (self._project_dir(project_id), "<workspace>"),
+            (self.data_dir, "<data>"),
+        ]
 
         def _execute() -> None:
             self.db.set_job_running(job_id)
 
             res: BuildResult = run_build_pipeline(
                 profile,
-                progress_callback=lambda msg: self.db.append_job_progress(job_id, msg),
+                progress_callback=lambda msg: self.db.append_job_progress(
+                    job_id, redact_server_paths(msg, redact_pairs)
+                ),
                 safe_mode=True,
                 aux_cache_dir=aux_cache_dir,
                 is_web=True,
@@ -481,13 +596,13 @@ class WorkspaceManager:
                     "pdf_path": art.pdf_path,
                     "tex_path": art.tex_path,
                     "page_count": art.page_count,
-                    "errors": art.errors,
+                    "errors": [redact_server_paths(e, redact_pairs) for e in art.errors],
                 })
                 if has_pdf and has_pdftoppm and art.page_count >= 1:
                     art_pdir = os.path.join(pages_dir, art_id)
                     try:
                         self._render_single_page(art.pdf_path, art_pdir, 1)
-                        if art.page_count > 1:
+                        if art.page_count > 1 and self.prerender_pages > 1:
                             self._render_executor.submit(
                                 self._batch_render_remaining, art.pdf_path, art_pdir, art.page_count
                             )
@@ -502,11 +617,16 @@ class WorkspaceManager:
                 total_files=res.total_files,
                 total_lines=res.total_lines,
                 duration_seconds=res.duration_seconds,
-                warnings=res.warnings,
-                errors=res.errors,
-                compile_log=res.log_text,
+                warnings=[redact_server_paths(w, redact_pairs) for w in res.warnings],
+                errors=[redact_server_paths(e, redact_pairs) for e in res.errors],
+                compile_log=redact_server_paths(res.log_text, redact_pairs),
             )
-            self.db.touch_project(project_id, size_bytes=_dir_size_bytes(self._project_dir(project_id)))
+            self.db.touch_project(
+                project_id,
+                title=profile.cover.cover_title,
+                size_bytes=_dir_size_bytes(self._project_dir(project_id)),
+            )
+            self.run_maintenance()
 
         if wait:
             _execute()

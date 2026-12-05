@@ -24,6 +24,100 @@
     blueprintRaf: 0,
   };
 
+  const STORAGE_KEYS = {
+    theme: "cp2pdf.theme",
+    savedStyle: "cp2pdf.savedStyle",
+    workspaceProfiles: "cp2pdf.workspaceProfiles",
+    lastProjectId: "cp2pdf.lastProjectId",
+  };
+  const STYLE_SECTIONS = [
+    "cover", "toc", "page", "typography", "sections", "header_footer", "code", "content",
+  ];
+
+  function loadLocalJson(key, fallback) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_e) {
+      return fallback;
+    }
+  }
+
+  function saveLocalJson(key, val) {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(val));
+    } catch (_e) {
+    }
+  }
+
+  function extractStyleSnapshot(profile) {
+    if (!profile) return null;
+    const snap = {};
+    for (const sec of STYLE_SECTIONS) {
+      if (profile[sec]) snap[sec] = JSON.parse(JSON.stringify(profile[sec]));
+    }
+    if (profile.project) {
+      const pClone = JSON.parse(JSON.stringify(profile.project));
+      delete pClone.target_dir;
+      delete pClone.output_dir;
+      snap.project = pClone;
+    }
+    return snap;
+  }
+
+  function mergeStyleSnapshot(targetProfile, snap) {
+    if (!targetProfile || !snap) return targetProfile;
+    for (const sec of STYLE_SECTIONS) {
+      if (snap[sec] && typeof snap[sec] === "object") {
+        targetProfile[sec] = { ...(targetProfile[sec] || {}), ...snap[sec] };
+      }
+    }
+    if (snap.project && typeof snap.project === "object") {
+      const keepTarget = targetProfile.project && targetProfile.project.target_dir;
+      const keepOutput = targetProfile.project && targetProfile.project.output_dir;
+      targetProfile.project = { ...(targetProfile.project || {}), ...snap.project };
+      if (keepTarget !== undefined) targetProfile.project.target_dir = keepTarget;
+      if (keepOutput !== undefined) targetProfile.project.output_dir = keepOutput;
+    }
+    return targetProfile;
+  }
+
+  function saveLocalProfileState() {
+    if (!state.profile) return;
+    const snap = extractStyleSnapshot(state.profile);
+    if (snap) {
+      saveLocalJson(STORAGE_KEYS.savedStyle, {
+        presetKey: $("preset-select") ? $("preset-select").value : "default",
+        style: snap,
+      });
+    }
+    if (!state.projectId) return;
+    const map = loadLocalJson(STORAGE_KEYS.workspaceProfiles, {});
+    map[state.projectId] = {
+      profile: state.profile,
+      activeCatId: state.activeCatId,
+      updatedAt: Date.now(),
+    };
+    const entries = Object.entries(map).sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0)).slice(0, 15);
+    saveLocalJson(STORAGE_KEYS.workspaceProfiles, Object.fromEntries(entries));
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.lastProjectId, state.projectId);
+    } catch (_e) {
+    }
+  }
+
+  function applySavedSelectionsToTree(treeRoot, selectedRelPaths) {
+    if (!treeRoot || !Array.isArray(selectedRelPaths)) return;
+    const set = new Set(selectedRelPaths);
+    function walk(node) {
+      if (!node.is_dir && node.rel_path) {
+        node.selected = set.has(node.rel_path);
+      }
+      for (const ch of node.children || []) walk(ch);
+    }
+    walk(treeRoot);
+  }
+
   const $ = (id) => document.getElementById(id);
 
   function showToast(msg) {
@@ -54,6 +148,15 @@
   }
 
   async function init() {
+    try {
+      const savedTheme = window.localStorage.getItem(STORAGE_KEYS.theme);
+      if (savedTheme === "dark" || savedTheme === "light") {
+        document.documentElement.setAttribute("data-theme", savedTheme);
+        $("btn-toggle-theme").textContent = savedTheme === "dark" ? "Light Mode" : "Dark Mode";
+      }
+    } catch (_e) {
+    }
+
     const [health, schemaRes] = await Promise.all([api("/api/health"), api("/api/schema")]);
     state.schema = schemaRes.schema;
     state.presets = schemaRes.presets;
@@ -84,15 +187,20 @@
       btn.type = "button";
       btn.className = "btn btn-secondary";
       btn.textContent = "Open in Studio";
-      btn.addEventListener("click", () => createProject({ mode: "demo", preset: key }));
+      btn.addEventListener("click", () => createProject({ mode: "demo", preset: key }, { explicitPreset: true }));
       card.appendChild(btn);
       grid.appendChild(card);
+    }
+
+    const savedStyleObj = loadLocalJson(STORAGE_KEYS.savedStyle, null);
+    if (savedStyleObj && savedStyleObj.presetKey && state.presets[savedStyleObj.presetKey]) {
+      sel.value = savedStyleObj.presetKey;
     }
 
     wireEvents();
     await refreshWorkspaceList();
     if (window.location.hash === "#studio") {
-      await createProject({ mode: "demo", preset: "icpc_world_finals" });
+      await createProject({ mode: "demo", preset: "icpc_world_finals" }, { explicitPreset: true });
     } else if (window.location.hash.startsWith("#project=")) {
       const pid = window.location.hash.slice("#project=".length).trim();
       if (pid) {
@@ -103,7 +211,7 @@
           prefetchProjectFiles(proj.project_id, proj.tree);
         } catch (err) {
           window.location.hash = "";
-          showToast(err.message);
+          showToast("Workspace files expired on server; your browser styles remain saved.");
         }
       }
     }
@@ -144,6 +252,10 @@
       const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
       html.setAttribute("data-theme", next);
       $("btn-toggle-theme").textContent = next === "dark" ? "Light Mode" : "Dark Mode";
+      try {
+        window.localStorage.setItem(STORAGE_KEYS.theme, next);
+      } catch (_e) {
+      }
     });
 
     $("btn-start-demo").addEventListener("click", () => createProject({ mode: "demo", preset: "default" }));
@@ -334,7 +446,7 @@
     });
   }
 
-  async function createProject(bodyObj) {
+  async function createProject(bodyObj, opts = {}) {
     try {
       if (bodyObj.preset && $("preset-select")) {
         $("preset-select").value = bodyObj.preset;
@@ -344,7 +456,13 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(bodyObj),
       });
-      applyProjectPayload(proj, true);
+      if (!opts.explicitPreset) {
+        const savedStyleObj = loadLocalJson(STORAGE_KEYS.savedStyle, null);
+        if (savedStyleObj && savedStyleObj.style) {
+          mergeStyleSnapshot(proj.profile, savedStyleObj.style);
+        }
+      }
+      applyProjectPayload(proj, true, { saveStyleNow: true });
       setView("studio");
       prefetchProjectFiles(proj.project_id, proj.tree);
     } catch (err) {
@@ -399,7 +517,11 @@
         headers: { "Content-Type": "application/zip" },
         body: file,
       });
-      applyProjectPayload(proj, true);
+      const savedStyleObj = loadLocalJson(STORAGE_KEYS.savedStyle, null);
+      if (savedStyleObj && savedStyleObj.style) {
+        mergeStyleSnapshot(proj.profile, savedStyleObj.style);
+      }
+      applyProjectPayload(proj, true, { saveStyleNow: true });
       setView("studio");
       prefetchProjectFiles(proj.project_id, proj.tree);
       showToast(`Loaded archive: ${file.name}`);
@@ -434,7 +556,7 @@
     }
   }
 
-  function applyProjectPayload(proj, clearCache) {
+  function applyProjectPayload(proj, clearCache, opts = {}) {
     if (clearCache) {
       state.fileCache.clear();
       state.prefetchedImages.clear();
@@ -442,7 +564,20 @@
     }
     state.projectId = proj.project_id;
     state.tree = proj.tree;
-    state.profile = proj.profile;
+    const savedWorkspaces = loadLocalJson(STORAGE_KEYS.workspaceProfiles, {});
+    const localEntry = !opts.saveStyleNow ? savedWorkspaces[proj.project_id] : null;
+    if (localEntry && localEntry.profile) {
+      state.profile = mergeStyleSnapshot(JSON.parse(JSON.stringify(proj.profile)), localEntry.profile);
+      state.profile.item_overrides = localEntry.profile.item_overrides || proj.profile.item_overrides || {};
+      if (Array.isArray(localEntry.profile.selected_rel_paths)) {
+        state.profile.selected_rel_paths = localEntry.profile.selected_rel_paths;
+        applySavedSelectionsToTree(state.tree, localEntry.profile.selected_rel_paths);
+      }
+      if (localEntry.activeCatId) state.activeCatId = localEntry.activeCatId;
+    } else {
+      state.profile = proj.profile;
+    }
+    saveLocalProfileState();
     if (window.location.hash !== "#studio") {
       window.history.replaceState(null, "", `#project=${encodeURIComponent(proj.project_id)}`);
     }
@@ -662,15 +797,20 @@
 
   async function persistProfile(reloadTree) {
     if (!state.projectId || !state.profile) return;
-    const rescanFlag = reloadTree ? "1" : "0";
-    const proj = await api(`/api/projects/${state.projectId}/profile?rescan=${rescanFlag}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(state.profile),
-    });
-    if (reloadTree && proj.tree) {
-      state.tree = proj.tree;
-      renderFileTree();
+    saveLocalProfileState();
+    if (reloadTree) {
+      const scanRes = await api(`/api/projects/${state.projectId}/scan`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: state.profile }),
+      });
+      if (scanRes.tree) {
+        state.tree = scanRes.tree;
+        if (Array.isArray(state.profile.selected_rel_paths)) {
+          applySavedSelectionsToTree(state.tree, state.profile.selected_rel_paths);
+        }
+        renderFileTree();
+      }
     }
     if ($("stage-tex").classList.contains("active")) {
       refreshTexPreview();

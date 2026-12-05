@@ -207,6 +207,76 @@ class TestMultiUserWeb(unittest.TestCase):
 
             self.assertIsNone(resolve_timeout(["NONEXISTENT_KEY"], default=None))
 
+    def test_dev_vs_prod_failure_diagnostics_and_auto_cleanup(self):
+        # 1. Production mode redacts internal server paths while keeping repo-relative file attribution
+        with mock.patch.dict(os.environ, {"CP2PDF_ENV": "production", "CP2PDF_MAX_JOBS_PER_PROJECT": "1"}):
+            with tempfile.TemporaryDirectory() as td:
+                app = create_app(data_dir=td)
+                try:
+                    sid = "diag_prod_session_token"
+                    files_payload = [{"path": "Broken/bad.tex", "content": "\\undefinedcontrolseqxyz\n\\input{nonexistent_missing_xyz}\n"}]
+                    st, _, body = _call_wsgi(
+                        app,
+                        "POST",
+                        "/api/projects",
+                        body=json.dumps({"mode": "files", "files": files_payload}).encode("utf-8"),
+                        content_type="application/json",
+                        session_id=sid,
+                    )
+                    self.assertTrue(st.startswith("201"), body)
+                    pid = json.loads(body.decode("utf-8"))["project_id"]
+
+                    st_b, _, b_body = _call_wsgi(app, "POST", f"/api/projects/{pid}/build", query="wait=1", session_id=sid)
+                    self.assertTrue(st_b.startswith("200"), b_body)
+                    job = json.loads(b_body.decode("utf-8"))
+                    self.assertEqual(job["status"], "failed")
+                    self.assertTrue(any("Broken/bad.tex" in e for e in job["errors"]), job["errors"])
+                    self.assertIn("Diagnostics (", job["compile_log"])
+                    self.assertNotIn(td, job["compile_log"])
+                    self.assertNotIn("Log Tail (development mode)", job["compile_log"])
+
+                    # Superseded job pruning: run a second build, verify only 1 job dir remains on disk
+                    st_b2, _, b_body2 = _call_wsgi(app, "POST", f"/api/projects/{pid}/build", query="wait=1", session_id=sid)
+                    self.assertTrue(st_b2.startswith("200"))
+                    jid2 = json.loads(b_body2.decode("utf-8"))["job_id"]
+                    remaining_jobs = os.listdir(os.path.join(td, "jobs"))
+                    self.assertEqual(remaining_jobs, [jid2])
+
+                    # Expired project cleanup via run_maintenance
+                    with app.manager.db._connect() as conn:
+                        conn.execute("UPDATE projects SET updated_at = 0 WHERE project_id=?", (pid,))
+                    stats = app.manager.run_maintenance()
+                    self.assertGreaterEqual(stats["projects_removed"], 1)
+                    self.assertFalse(os.path.isdir(os.path.join(td, "projects", pid)))
+                    self.assertEqual(os.listdir(os.path.join(td, "jobs")), [])
+                finally:
+                    app.manager.close()
+
+        # 2. Development mode retains full paths and verbose log tail
+        with mock.patch.dict(os.environ, {"CP2PDF_ENV": "development"}):
+            with tempfile.TemporaryDirectory() as td:
+                app = create_app(data_dir=td)
+                try:
+                    sid = "diag_dev_session_token"
+                    files_payload = [{"path": "Broken/bad.tex", "content": "\\undefinedcontrolseqxyz\n\\input{nonexistent_missing_xyz}\n"}]
+                    st, _, body = _call_wsgi(
+                        app,
+                        "POST",
+                        "/api/projects",
+                        body=json.dumps({"mode": "files", "files": files_payload}).encode("utf-8"),
+                        content_type="application/json",
+                        session_id=sid,
+                    )
+                    pid = json.loads(body.decode("utf-8"))["project_id"]
+                    st_b, _, b_body = _call_wsgi(app, "POST", f"/api/projects/{pid}/build", query="wait=1", session_id=sid)
+                    self.assertTrue(st_b.startswith("200"))
+                    job = json.loads(b_body.decode("utf-8"))
+                    self.assertEqual(job["status"], "failed")
+                    self.assertIn("Log Tail (development mode)", job["compile_log"])
+                    self.assertIn(td, job["compile_log"])
+                finally:
+                    app.manager.close()
+
 
 if __name__ == "__main__":
     unittest.main()

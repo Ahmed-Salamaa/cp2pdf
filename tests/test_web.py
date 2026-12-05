@@ -44,6 +44,7 @@ class TestWebApi(unittest.TestCase):
         self.app = create_app(data_dir=self.tmp.name)
 
     def tearDown(self):
+        self.app.manager.close()
         self.tmp.cleanup()
 
     def test_static_health_gzip_and_etag(self):
@@ -52,6 +53,7 @@ class TestWebApi(unittest.TestCase):
         self.assertEqual(hdrs.get("Content-Encoding"), "gzip")
         raw_html = gzip.decompress(body)
         self.assertIn(b"CP2PDF", raw_html)
+        self.assertIn(b"https://github.com/Ahmed-Salamaa/cp2pdf", raw_html)
         etag = hdrs.get("ETag")
         self.assertTrue(etag)
 
@@ -170,6 +172,53 @@ class TestWebApi(unittest.TestCase):
             self.app, "POST", "/api/projects", body=bad_buf.getvalue(), content_type="application/zip"
         )
         self.assertTrue(st.startswith("403"))
+
+    def test_stateless_project_scan_and_build_without_server_profile(self):
+        payload = json.dumps({"mode": "demo", "preset": "default"}).encode("utf-8")
+        st, _, body = _call_wsgi(self.app, "POST", "/api/projects", body=payload, content_type="application/json")
+        self.assertTrue(st.startswith("201"), body)
+        proj = json.loads(body.decode("utf-8"))
+        pid = proj["project_id"]
+
+        # File-only server storage: no profile.json created on disk
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "projects", pid, "profile.json")))
+
+        prof = proj["profile"]
+        prof["project"]["supported_extensions"] = [".cpp"]
+        st_s, _, scan_b = _call_wsgi(
+            self.app,
+            "POST",
+            f"/api/projects/{pid}/scan",
+            body=json.dumps({"profile": prof}).encode("utf-8"),
+            content_type="application/json",
+        )
+        self.assertTrue(st_s.startswith("200"), scan_b)
+        scan_res = json.loads(scan_b.decode("utf-8"))
+        self.assertEqual(scan_res["selected_count"], 3)
+
+        # Cross-session access to /scan must be rejected
+        st_403, _, _ = _call_wsgi(
+            self.app,
+            "POST",
+            f"/api/projects/{pid}/scan",
+            body=json.dumps({"profile": prof}).encode("utf-8"),
+            content_type="application/json",
+            session_id="different_session_token_999",
+        )
+        self.assertTrue(st_403.startswith("403"))
+
+        st_b, _, b_body = _call_wsgi(
+            self.app,
+            "POST",
+            f"/api/projects/{pid}/build",
+            query="wait=1",
+            body=json.dumps({"profile": prof}).encode("utf-8"),
+            content_type="application/json",
+        )
+        self.assertTrue(st_b.startswith("200"), b_body)
+        job = json.loads(b_body.decode("utf-8"))
+        self.assertEqual(job["status"], "completed")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "projects", pid, "profile.json")))
 
 
 if __name__ == "__main__":
