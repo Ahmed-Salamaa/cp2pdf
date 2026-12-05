@@ -4,6 +4,7 @@
 [![Release Binaries](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/release-binaries.yml/badge.svg)](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/release-binaries.yml)
 
 > **Online Web Studio:** https://cp2pdf.com *(coming soon — run locally with `cp2pdf web` or Docker in the meantime)*
+> **GitHub:** https://github.com/Ahmed-Salamaa/cp2pdf
 
 Turn a folder of competitive programming code and notes into a single PDF team reference document.
 
