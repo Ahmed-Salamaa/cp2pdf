@@ -35,8 +35,11 @@ Create a workspace:
 ### `GET /api/projects/<project_id>`
 Returns workspace tree, resolved `profile`, and `selected_count`.
 
+### `POST /api/projects/<project_id>/scan`
+Accepts optional `{"profile": {...}}` and rescans workspace files in memory without persisting profile settings on the server (used by the browser-saved style workflow).
+
 ### `PUT /api/projects/<project_id>/profile?rescan=0|1`
-Updates `BuildProfile` (pass `rescan=0` for fast saves without walking the directory tree).
+Optional REST helper to persist `BuildProfile` on the server (pass `rescan=0` for fast saves without walking the directory tree).
 
 ### `GET / PUT / DELETE /api/projects/<project_id>/file`
 - `GET ?path=Graphs/dijkstra.cpp` → returns `{path, binary, content, size}`

@@ -8,9 +8,9 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
-from cp2pdf.env import resolve_timeout
+from cp2pdf.env import is_dev_mode, resolve_timeout
 
 _UNSET = object()
 
@@ -24,6 +24,7 @@ class CompileOutcome:
     passes_run: int = 0
     errors: List[str] = field(default_factory=list)
     stdout_tail: str = ""
+    diagnostic_summary: str = ""
 
 
 def count_pdf_pages(pdf_path: str) -> int:
@@ -57,18 +58,114 @@ def count_pdf_pages(pdf_path: str) -> int:
         return 0
 
 
-def _extract_latex_errors(log_text: str, max_errors: int = 10) -> List[str]:
+def _tex_subprocess_env() -> Dict[str, str]:
+    """Expand TeX capacity limits so large 1,000+ file notebooks compile cleanly."""
+    env = os.environ.copy()
+    env.setdefault("extra_mem_bot", "20000000")
+    env.setdefault("extra_mem_top", "20000000")
+    env.setdefault("pool_size", "10000000")
+    env.setdefault("buf_size", "1000000")
+    env.setdefault("save_size", "100000")
+    return env
+
+
+def _tex_line_snippet(tex_file: Optional[str], line_num: int, radius: int = 2) -> str:
+    if not tex_file or not os.path.isfile(tex_file) or line_num <= 0:
+        return ""
+    try:
+        with open(tex_file, "r", encoding="utf-8", errors="replace") as f:
+            all_lines = f.read().splitlines()
+        lo = max(1, line_num - radius)
+        hi = min(len(all_lines), line_num + radius)
+        out = []
+        for idx in range(lo, hi + 1):
+            marker = ">>" if idx == line_num else "  "
+            out.append(f"  {marker} {idx:5d} | {all_lines[idx - 1]}")
+        return "\n".join(out)
+    except OSError:
+        return ""
+
+
+def _extract_latex_errors(
+    log_text: str,
+    tex_file: Optional[str] = None,
+    engine: str = "",
+    passes_run: int = 0,
+    max_errors: int = 15,
+) -> Tuple[List[str], str]:
     errors: List[str] = []
+    detail_blocks: List[str] = []
     lines = log_text.splitlines()
-    for i, line in enumerate(lines):
+    current_rel_file: Optional[str] = None
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        line = lines[i]
+        if line.startswith("CP2PDF_FILE:"):
+            current_rel_file = line[len("CP2PDF_FILE:"):].strip()
+            i += 1
+            continue
+
         if line.startswith("!"):
-            snippet = line
-            if i + 1 < len(lines) and lines[i + 1].strip():
-                snippet += " " + lines[i + 1].strip()
-            errors.append(snippet)
+            block = [line]
+            line_no: Optional[int] = None
+            j = i + 1
+            while j < n and len(block) < 10:
+                nxt = lines[j]
+                if nxt.startswith("!") or nxt.startswith("CP2PDF_FILE:"):
+                    break
+                if nxt.startswith("See the LaTeX manual") or nxt.startswith("Type  H <return>"):
+                    j += 1
+                    continue
+                if nxt.strip():
+                    block.append(nxt)
+                m_ln = re.match(r"^l\.(\d+)\b", nxt)
+                if m_ln:
+                    line_no = int(m_ln.group(1))
+                    if j + 1 < n and lines[j + 1].strip() and len(block) < 10:
+                        block.append(lines[j + 1])
+                    j += 1
+                    break
+                j += 1
+
+            prefix = f"[{current_rel_file}] " if current_rel_file else ""
+            loc_tag = f" (line {line_no})" if line_no else ""
+            headline = line
+            if len(block) > 1 and not block[1].startswith("l."):
+                headline += " " + block[1].strip()
+            errors.append(f"{prefix}{headline}{loc_tag}")
+
+            section_lines = [f"--- Error {len(errors)}: {prefix.strip() or 'LaTeX'}{loc_tag} ---"]
+            section_lines.extend(block)
+            if line_no and tex_file:
+                snip = _tex_line_snippet(tex_file, line_no)
+                if snip:
+                    section_lines.append("Generated TeX context:")
+                    section_lines.append(snip)
+            detail_blocks.append("\n".join(section_lines))
+
+            i = max(i + 1, j)
             if len(errors) >= max_errors:
                 break
-    return errors
+            continue
+        i += 1
+
+    header = f"Diagnostics ({engine or 'tex'}, passes={passes_run}, errors={len(errors)})"
+    parts = [header]
+    if detail_blocks:
+        parts.extend(detail_blocks)
+    else:
+        for ln in lines:
+            if "I can't find the format file" in ln or "Fatal format file error" in ln or "Emergency stop" in ln:
+                errors.append(ln.strip())
+                break
+        parts.append("No explicit '!' LaTeX error line found; check log tail below.")
+    if is_dev_mode() and lines:
+        parts.append("--- Log Tail (development mode) ---")
+        parts.extend(lines[-60:])
+
+    return errors, "\n".join(parts)
 
 
 _AUX_EXTS = (".aux", ".toc", ".out")
@@ -180,7 +277,7 @@ def _compile_with_tectonic(
                 log_text = lf.read()
         except OSError:
             pass
-    errors = _extract_latex_errors(log_text)
+    errors, diag_summary = _extract_latex_errors(log_text, tex_file=tex_file, engine="tectonic", passes_run=1)
     if proc.returncode == 0 and os.path.exists(pdf_path):
         return CompileOutcome(
             success=True,
@@ -198,6 +295,7 @@ def _compile_with_tectonic(
         passes_run=1,
         errors=errors or ["Tectonic failed. If this is the first run, check your internet connection."],
         stdout_tail="\n".join(output.splitlines()[-45:]),
+        diagnostic_summary=diag_summary,
     )
 
 
@@ -255,6 +353,7 @@ def compile_pdf(
     cmd.append(tex_basename)
 
     seeded_from_cache = _seed_aux_files(aux_cache_dir, work_dir, stem)
+    tex_env = _tex_subprocess_env()
     last_stdout = ""
     passes_run = 0
 
@@ -272,6 +371,7 @@ def compile_pdf(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=work_dir,
+                env=tex_env,
                 text=True,
                 errors="replace",
                 timeout=eff_timeout,
@@ -285,6 +385,7 @@ def compile_pdf(
                 passes_run=passes_run,
                 errors=[f"LaTeX compilation timed out after {eff_timeout}s."],
                 stdout_tail="\n".join(last_stdout.splitlines()[-30:]),
+                diagnostic_summary=f"Diagnostics ({engine}, passes={passes_run}): Timed out after {eff_timeout}s.",
             )
         passes_run += 1
         last_stdout = proc.stdout or ""
@@ -300,6 +401,7 @@ def compile_pdf(
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     cwd=work_dir,
+                    env=tex_env,
                     text=True,
                     errors="replace",
                     timeout=eff_timeout,
@@ -312,6 +414,7 @@ def compile_pdf(
                     page_count=0,
                     passes_run=passes_run,
                     errors=[f"LaTeX compilation timed out after {eff_timeout}s."],
+                    diagnostic_summary=f"Diagnostics ({engine}, passes={passes_run}): Timed out after {eff_timeout}s.",
                 )
             passes_run += 1
             last_stdout = proc.stdout or ""
@@ -335,7 +438,7 @@ def compile_pdf(
         except OSError:
             pass
 
-    errors = _extract_latex_errors(log_text)
+    errors, diag_summary = _extract_latex_errors(log_text, tex_file=tex_file, engine=engine, passes_run=passes_run)
     if os.path.exists(pdf_path):
         _save_aux_files(aux_cache_dir, work_dir, stem)
         pages = count_pdf_pages(pdf_path)
@@ -347,6 +450,7 @@ def compile_pdf(
             passes_run=passes_run,
             errors=errors,
             stdout_tail="\n".join(last_stdout.splitlines()[-35:]),
+            diagnostic_summary=diag_summary if errors else "",
         )
 
     return CompileOutcome(
@@ -357,4 +461,5 @@ def compile_pdf(
         passes_run=passes_run,
         errors=errors or ["Compilation failed with no PDF output."],
         stdout_tail="\n".join(last_stdout.splitlines()[-45:]),
+        diagnostic_summary=diag_summary,
     )

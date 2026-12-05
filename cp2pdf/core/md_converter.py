@@ -9,11 +9,12 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from typing import List, Optional
 
 from cp2pdf.core import tools
 from cp2pdf.core.profile import ContentConfig
-from cp2pdf.core.unicode_utils import sanitize_tex_for_pdflatex
+from cp2pdf.core.unicode_utils import make_ascii_filename, sanitize_tex_for_pdflatex, strip_control_chars
 
 _FENCE_SPLIT_RE = re.compile(r'(^```[^\n]*\n[\s\S]*?^```[ \t]*$|^~~~[^\n]*\n[\s\S]*?^~~~[ \t]*$)', re.MULTILINE)
 _HEADER_BEFORE_RE = re.compile(r'([^\n])\n(#{1,6}[ \t]+.*)', re.MULTILINE)
@@ -21,8 +22,48 @@ _HEADER_AFTER_RE = re.compile(r'(^#{1,6}[ \t]+.*)\n([^\n])', re.MULTILINE)
 _MANUAL_NUM_RE = re.compile(r'^(#+)[ \t]+[\d\.]+[ \t]+(.*)$', re.MULTILINE)
 _EMPTY_HEADING_RE = re.compile(r'^(#+)[ \t]*$', re.MULTILINE)
 _SVG_BLOCK_RE = re.compile(r'<svg\b[\s\S]*?</svg>', re.IGNORECASE)
+_MD_IMAGE_RE = re.compile(r'!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)')
+_TEX_SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".pdf"}
 
 _MD_CACHE_DIR = os.path.join(tempfile.gettempdir(), "cp2pdf_md_cache")
+
+
+def cleanup_md_cache(max_age_sec: float = 7200.0, max_bytes: int = 64 * 1024 * 1024) -> int:
+    """Remove expired or over-quota cached Pandoc/SVG fragments from _MD_CACHE_DIR."""
+    if not os.path.isdir(_MD_CACHE_DIR):
+        return 0
+    now = time.time()
+    removed = 0
+    entries: List[tuple[float, int, str]] = []
+    try:
+        for fn in os.listdir(_MD_CACHE_DIR):
+            full = os.path.join(_MD_CACHE_DIR, fn)
+            if not os.path.isfile(full):
+                continue
+            try:
+                st = os.stat(full)
+                if now - st.st_mtime > max_age_sec:
+                    os.unlink(full)
+                    removed += 1
+                else:
+                    entries.append((st.st_mtime, st.st_size, full))
+            except OSError:
+                pass
+        total = sum(e[1] for e in entries)
+        if total > max_bytes:
+            entries.sort(key=lambda e: e[0])
+            for _mt, sz, full in entries:
+                if total <= max_bytes:
+                    break
+                try:
+                    os.unlink(full)
+                    total -= sz
+                    removed += 1
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return removed
 
 
 def _atomic_copy(src: str, dst: str) -> None:
@@ -38,8 +79,59 @@ def _atomic_write_text(dst: str, content: str) -> None:
     os.replace(tmp, dst)
 
 
-def _transform_non_fenced_markdown(text: str, content_cfg: ContentConfig) -> str:
-    """Apply heading spacing/cleanup only outside fenced code blocks."""
+def _sanitize_markdown_images(
+    seg: str,
+    md_dir: str,
+    build_dir: str,
+    repo_root: Optional[str],
+    ascii_safe: bool,
+    diagnostics: Optional[List[str]],
+    rel_label: str,
+) -> str:
+    def _repl(m: re.Match) -> str:
+        alt = (m.group(1) or "").strip()
+        target = (m.group(2) or "").strip()
+        lower = target.lower()
+        if lower.startswith(("http://", "https://")):
+            return f"[{alt or target}]({target})"
+        if lower.startswith("data:"):
+            return f"[Image: {alt}]" if alt else "[Image]"
+
+        cand = os.path.abspath(os.path.join(md_dir, target))
+        if repo_root:
+            abs_root = os.path.realpath(repo_root)
+            if os.path.commonpath([abs_root, os.path.realpath(cand)]) != abs_root:
+                if diagnostics is not None:
+                    diagnostics.append(f"[Markdown: {rel_label}] Skipped out-of-repo image link: {target}")
+                return f"[Image: {alt or target}]"
+
+        ext = os.path.splitext(cand)[1].lower()
+        if not os.path.isfile(cand) or ext not in _TEX_SUPPORTED_IMAGE_EXTS:
+            if diagnostics is not None:
+                diagnostics.append(f"[Markdown: {rel_label}] Missing or unsupported image skipped: {target}")
+            return f"[Image: {alt or os.path.basename(target)}]"
+
+        img_path = cand
+        if ascii_safe and not cand.isascii():
+            staged = os.path.join(build_dir, make_ascii_filename(os.path.basename(cand), cand))
+            shutil.copy2(cand, staged)
+            img_path = staged
+        return f"![{alt}]({img_path.replace(chr(92), '/')})"
+
+    return _MD_IMAGE_RE.sub(_repl, seg)
+
+
+def _transform_non_fenced_markdown(
+    text: str,
+    content_cfg: ContentConfig,
+    md_dir: Optional[str] = None,
+    build_dir: Optional[str] = None,
+    repo_root: Optional[str] = None,
+    ascii_safe: bool = False,
+    diagnostics: Optional[List[str]] = None,
+    rel_label: str = "",
+) -> str:
+    """Apply heading spacing/cleanup and safe image link normalization only outside fenced code blocks."""
     parts = _FENCE_SPLIT_RE.split(text)
     out_parts: List[str] = []
     for idx, part in enumerate(parts):
@@ -51,6 +143,16 @@ def _transform_non_fenced_markdown(text: str, content_cfg: ContentConfig) -> str
         if content_cfg.md_strip_heading_numbers:
             seg = _MANUAL_NUM_RE.sub(r'\1 \2', seg)
         seg = _EMPTY_HEADING_RE.sub('', seg)
+        if md_dir and build_dir:
+            seg = _sanitize_markdown_images(
+                seg,
+                md_dir=md_dir,
+                build_dir=build_dir,
+                repo_root=repo_root,
+                ascii_safe=ascii_safe,
+                diagnostics=diagnostics,
+                rel_label=rel_label,
+            )
         out_parts.append(seg)
     return "".join(out_parts)
 
@@ -60,10 +162,13 @@ def pre_process_md(
     build_dir: str,
     content_cfg: Optional[ContentConfig] = None,
     svg_timeout_sec: Optional[int] = None,
+    repo_root: Optional[str] = None,
+    ascii_safe: bool = False,
+    diagnostics: Optional[List[str]] = None,
 ) -> str:
     """
     Preprocess Markdown cleanly with cached SVG->PDF conversion:
-      1. Ensure blank lines around headings outside fenced code blocks.
+      1. Strip raw control characters and normalize images/headings outside fenced code blocks.
       2. Optionally strip manual heading numbers and empty headings.
       3. Optionally convert raw <svg> blocks to PDF vectors using rsvg-convert with hash-unique names.
     """
@@ -71,11 +176,21 @@ def pre_process_md(
     with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
         original = f.read()
 
-    new_content = _transform_non_fenced_markdown(original, cfg)
+    rel_label = os.path.relpath(file_path, repo_root).replace("\\", "/") if repo_root else os.path.basename(file_path)
+    cleaned_original = strip_control_chars(original)
+    new_content = _transform_non_fenced_markdown(
+        cleaned_original,
+        cfg,
+        md_dir=os.path.dirname(os.path.abspath(file_path)),
+        build_dir=build_dir,
+        repo_root=repo_root,
+        ascii_safe=ascii_safe,
+        diagnostics=diagnostics,
+        rel_label=rel_label,
+    )
     modified = (new_content != original)
 
-    hash_suffix = hashlib.md5(file_path.encode('utf-8', errors='replace')).hexdigest()[:6]
-    base_name = os.path.splitext(os.path.basename(file_path))[0]
+    stem_ascii = make_ascii_filename(os.path.splitext(os.path.basename(file_path))[0] + ".md", file_path)[:-3]
 
     if cfg.md_convert_svg:
         matches = _SVG_BLOCK_RE.findall(new_content)
@@ -84,7 +199,7 @@ def pre_process_md(
             for i, svg_content in enumerate(matches):
                 svg_key = hashlib.sha256(svg_content.encode('utf-8', errors='replace')).hexdigest()[:16]
                 cached_pdf = os.path.join(_MD_CACHE_DIR, f"svg_{svg_key}.pdf")
-                pdf_filename = os.path.join(build_dir, f"{base_name}_{hash_suffix}_svg_{i}.pdf")
+                pdf_filename = os.path.join(build_dir, f"{stem_ascii}_svg_{i}.pdf")
 
                 if os.path.exists(cached_pdf):
                     shutil.copy2(cached_pdf, pdf_filename)
@@ -92,7 +207,7 @@ def pre_process_md(
                     new_content = new_content.replace(svg_content, f"\n![]({pdf_latex_path})\n", 1)
                     modified = True
                 else:
-                    svg_filename = os.path.join(build_dir, f"{base_name}_{hash_suffix}_svg_{i}.svg")
+                    svg_filename = os.path.join(build_dir, f"{stem_ascii}_svg_{i}.svg")
                     with open(svg_filename, 'w', encoding='utf-8') as sf:
                         sf.write(svg_content)
                     try:
@@ -101,13 +216,14 @@ def pre_process_md(
                         pdf_latex_path = pdf_filename.replace('\\', '/')
                         new_content = new_content.replace(svg_content, f"\n![]({pdf_latex_path})\n", 1)
                         modified = True
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        if diagnostics is not None:
+                            diagnostics.append(f"[Markdown: {rel_label}] Inline <svg> conversion failed: {exc}")
 
-    if not modified:
+    if not modified and not (ascii_safe and not file_path.isascii()):
         return file_path
 
-    new_md_path = os.path.join(build_dir, f"{base_name}_{hash_suffix}.md")
+    new_md_path = os.path.join(build_dir, f"{stem_ascii}.md")
     with open(new_md_path, 'w', encoding='utf-8') as nf:
         nf.write(new_content)
     return new_md_path
@@ -120,6 +236,8 @@ def convert_markdown_files(
     pandoc_timeout_sec: Optional[int] = None,
     svg_timeout_sec: Optional[int] = None,
     ascii_safe: bool = False,
+    repo_root: Optional[str] = None,
+    diagnostics: Optional[List[str]] = None,
 ) -> List[str]:
     """
     Convert `.md` files in selected_files into LaTeX fragments inside build_dir via Pandoc,
@@ -139,9 +257,9 @@ def convert_markdown_files(
                 + f"|{cfg.md_shift_headings}|{cfg.md_strip_heading_numbers}|{cfg.md_convert_svg}|{ascii_safe}|{file_path}".encode("utf-8")
             ).hexdigest()[:20]
 
-            base_name = os.path.splitext(os.path.basename(file_path))[0]
-            hash_suffix = hashlib.md5(file_path.encode('utf-8', errors='replace')).hexdigest()[:6]
-            tex_out_path = os.path.join(build_dir, f"{base_name}_{hash_suffix}.tex")
+            base_ascii = make_ascii_filename(os.path.splitext(os.path.basename(file_path))[0] + ".tex", file_path)
+            tex_out_path = os.path.join(build_dir, base_ascii)
+            stem_prefix = base_ascii[:-4]
 
             cached_tex = os.path.join(_MD_CACHE_DIR, f"frag_{cache_key}.tex")
             cached_meta = os.path.join(_MD_CACHE_DIR, f"frag_{cache_key}.svgs.json")
@@ -178,6 +296,9 @@ def convert_markdown_files(
                 build_dir,
                 content_cfg=cfg,
                 svg_timeout_sec=svg_timeout_sec,
+                repo_root=repo_root,
+                ascii_safe=ascii_safe,
+                diagnostics=diagnostics,
             )
             cmd = [
                 "pandoc",
@@ -208,7 +329,7 @@ def convert_markdown_files(
                     norm_bdir = build_dir.replace('\\', '/')
                     svg_refs = []
                     for fn in os.listdir(build_dir):
-                        if fn.startswith(f"{base_name}_{hash_suffix}_svg_") and fn.endswith(".pdf"):
+                        if fn.startswith(f"{stem_prefix}_svg_") and fn.endswith(".pdf"):
                             full_svg_pdf = os.path.join(build_dir, fn)
                             with open(full_svg_pdf, 'rb') as sf:
                                 s_hash = hashlib.sha256(sf.read()).hexdigest()[:16]
@@ -222,10 +343,22 @@ def convert_markdown_files(
                 except Exception:
                     pass
             except FileNotFoundError:
-                print(f"Error: 'pandoc' is not installed or not in PATH. Skipping {file_path}")
+                msg = f"[Markdown: {os.path.basename(file_path)}] 'pandoc' is not installed or not in PATH."
+                if diagnostics is not None:
+                    diagnostics.append(msg)
+                else:
+                    print(f"Error: {msg}")
+            except subprocess.TimeoutExpired:
+                msg = f"[Markdown: {os.path.basename(file_path)}] pandoc timed out after {pandoc_timeout_sec}s."
+                if diagnostics is not None:
+                    diagnostics.append(msg)
             except subprocess.CalledProcessError as exc:
-                err = exc.stderr.decode("utf-8", errors="replace") if exc.stderr else ""
-                print(f"Error converting {file_path} using pandoc: {err}")
+                err = exc.stderr.decode("utf-8", errors="replace").strip() if exc.stderr else f"exit {exc.returncode}"
+                msg = f"[Markdown: {os.path.basename(file_path)}] pandoc failed: {err}"
+                if diagnostics is not None:
+                    diagnostics.append(msg)
+                else:
+                    print(f"Error: {msg}")
         else:
             processed_files.append(file_path)
 

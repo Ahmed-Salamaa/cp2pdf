@@ -316,3 +316,59 @@ class StateDB:
                     if running > max_total_bytes:
                         to_delete.append(r["project_id"])
         return list(dict.fromkeys(to_delete))
+
+    def list_all_project_ids(self) -> set[str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT project_id FROM projects").fetchall()
+            return {r["project_id"] for r in rows}
+
+    def list_all_job_ids(self) -> set[str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT job_id FROM jobs").fetchall()
+            return {r["job_id"] for r in rows}
+
+    def cleanup_jobs_and_rates(self, job_ttl_sec: float, max_per_project: int = 2) -> List[str]:
+        """Delete expired, orphaned, stalled, or superseded job rows + old rate_events; return job_dirs to unlink."""
+        now = time.time()
+        to_delete: List[Tuple[str, str]] = []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT j.job_id, j.project_id, j.status, j.updated_at, j.job_dir,
+                       p.project_id AS existing_proj
+                FROM jobs j
+                LEFT JOIN projects p ON j.project_id = p.project_id
+                ORDER BY j.updated_at DESC
+                """
+            ).fetchall()
+
+            finished_counts: Dict[str, int] = {}
+            for r in rows:
+                jid = r["job_id"]
+                pid = r["project_id"]
+                st = r["status"]
+                upd = float(r["updated_at"] or 0.0)
+                jdir = r["job_dir"]
+                if r["existing_proj"] is None:
+                    to_delete.append((jid, jdir))
+                    continue
+                if st in ("queued", "running"):
+                    if now - upd > 900.0:
+                        to_delete.append((jid, jdir))
+                    continue
+                if job_ttl_sec > 0 and (now - upd) > job_ttl_sec:
+                    to_delete.append((jid, jdir))
+                    continue
+                cnt = finished_counts.get(pid, 0) + 1
+                finished_counts[pid] = cnt
+                if max_per_project > 0 and cnt > max_per_project:
+                    to_delete.append((jid, jdir))
+
+            if to_delete:
+                conn.executemany("DELETE FROM jobs WHERE job_id=?", [(jid,) for jid, _ in to_delete])
+            conn.execute("DELETE FROM rate_events WHERE ts < ?", (now - 300.0,))
+            try:
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            except sqlite3.Error:
+                pass
+        return [jdir for _, jdir in to_delete if jdir]

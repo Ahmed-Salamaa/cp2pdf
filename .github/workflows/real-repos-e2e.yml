@@ -1,0 +1,57 @@
+name: Real-Repo E2E Matrix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 0"
+
+jobs:
+  e2e-real-repos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: salamaa
+            repo_url: https://github.com/Ahmed-Salamaa/CP-Template.git
+            flag: --salamaa-dir
+          - target: faraj
+            repo_url: https://github.com/Ahmad-Faraj/CP-Template.git
+            flag: --faraj-dir
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install TeX Live, Pandoc, rsvg-convert, and Poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pandoc \
+            librsvg2-bin \
+            poppler-utils \
+            texlive-latex-base \
+            texlive-latex-recommended \
+            texlive-latex-extra \
+            texlive-fonts-recommended \
+            lmodern \
+            texlive-xetex \
+            texlive-luatex
+
+      - name: Clone Target CP-Template Repository
+        run: |
+          git clone --depth 1 ${{ matrix.repo_url }} /tmp/target_repo
+
+      - name: Run Real-Repo E2E Suite (${{ matrix.target }})
+        run: |
+          python3 tests/e2e_real_repos.py \
+            --target ${{ matrix.target }} \
+            ${{ matrix.flag }} /tmp/target_repo \
+            --require-all-engines

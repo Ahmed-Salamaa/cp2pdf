@@ -620,6 +620,33 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
 }
 .toast.show { opacity: 1; }
 
+.github-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  text-decoration: none;
+  color: var(--ink);
+}
+.github-nav-link .icon { width: 15px; height: 15px; }
+
+.landing-footer {
+  margin-top: 32px;
+  padding: 16px 0 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 18px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.landing-footer a {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+.landing-footer a:hover { text-decoration: underline; }
+
 @media (max-width: 1080px) {
   body.in-studio { height: auto; overflow: auto; }
   .topbar, .topbar-left, .topbar-right, .topbar-studio-controls { flex-wrap: wrap; }

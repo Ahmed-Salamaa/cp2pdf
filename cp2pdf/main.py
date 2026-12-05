@@ -186,6 +186,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_web.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1).")
     p_web.add_argument("--port", type=int, default=8000, help="Bind port (default 8000).")
     p_web.add_argument("--data-dir", default=None, help="Workspace storage directory.")
+    p_web.add_argument("--mode", choices=["development", "production"], default=None, help="Server mode (development or production).")
+    p_web.add_argument("--dev", action="store_true", help="Shortcut for --mode development.")
+    p_web.add_argument("--prod", action="store_true", help="Shortcut for --mode production.")
     p_web.add_argument("--open", action="store_true", help="Open browser automatically.")
 
     p_build = sub.add_parser("build", help="Headless non-interactive CLI build.")
@@ -248,6 +251,12 @@ def run_app(argv: Optional[List[str]] = None) -> int:
 
     if args.web or args.command == "web":
         from cp2pdf.web.server import run_web_server
+        if getattr(args, "prod", False):
+            os.environ["CP2PDF_ENV"] = "production"
+        elif getattr(args, "dev", False):
+            os.environ["CP2PDF_ENV"] = "development"
+        elif getattr(args, "mode", None):
+            os.environ["CP2PDF_ENV"] = args.mode
         run_web_server(
             host=getattr(args, "host", "127.0.0.1"),
             port=getattr(args, "port", 8000),

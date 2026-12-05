@@ -8,7 +8,11 @@ from typing import Dict, List, Optional, Tuple
 
 from cp2pdf.config import LANGUAGE_BY_EXT
 from cp2pdf.core.profile import BuildProfile, CODE_THEME_PALETTES, ItemOverride, latex_escape
-from cp2pdf.core.unicode_utils import sanitize_tex_for_pdflatex
+from cp2pdf.core.unicode_utils import (
+    sanitize_display_for_pdflatex,
+    sanitize_tex_for_pdflatex,
+    sanitize_text_for_pdflatex,
+)
 
 
 _UNSAFE_TEX_COMMANDS_RE = re.compile(
@@ -123,15 +127,22 @@ def _shift_latex_headings(tex_content: str, shift: int) -> str:
     return re.sub(r'\\(section|subsection|subsubsection|paragraph|subparagraph)\{', _repl, tex_content)
 
 
+def _safe_latex_escape(text: str, is_pdflatex: bool, fallback: str = "item") -> str:
+    if is_pdflatex and text:
+        text = sanitize_display_for_pdflatex(text, fallback_label=fallback)
+    return latex_escape(text)
+
+
 def _format_hf_template(template: str, profile: BuildProfile) -> str:
     if not template:
         return ""
+    is_pdf = profile.project.latex_engine == "pdflatex"
     tokens = {
-        "{title}": latex_escape(profile.cover.cover_title),
-        "{team}": latex_escape(profile.cover.team_name),
-        "{institution}": latex_escape(profile.cover.institution),
-        "{authors}": latex_escape(profile.cover.authors),
-        "{date}": r"\today" if profile.cover.cover_date.strip() == r"\today" else latex_escape(profile.cover.cover_date),
+        "{title}": _safe_latex_escape(profile.cover.cover_title, is_pdf, "title"),
+        "{team}": _safe_latex_escape(profile.cover.team_name, is_pdf, "team"),
+        "{institution}": _safe_latex_escape(profile.cover.institution, is_pdf, "inst"),
+        "{authors}": _safe_latex_escape(profile.cover.authors, is_pdf, "authors"),
+        "{date}": r"\today" if profile.cover.cover_date.strip() == r"\today" else _safe_latex_escape(profile.cover.cover_date, is_pdf, "date"),
         "{section}": r"\leftmark",
         "{page}": r"\thepage",
         "{total_pages}": r"\IfFileExists{lastpage.sty}{\pageref*{LastPage}}{?}",
@@ -142,11 +153,11 @@ def _format_hf_template(template: str, profile: BuildProfile) -> str:
     pos = 0
     for m in token_re.finditer(template):
         if m.start() > pos:
-            parts.append(latex_escape(template[pos:m.start()]))
+            parts.append(_safe_latex_escape(template[pos:m.start()], is_pdf, "hf"))
         parts.append(tokens[m.group(0)])
         pos = m.end()
     if pos < len(template):
-        parts.append(latex_escape(template[pos:]))
+        parts.append(_safe_latex_escape(template[pos:], is_pdf, "hf"))
     return "".join(parts)
 
 
@@ -164,8 +175,7 @@ def _build_font_packages(profile: BuildProfile) -> str:
     else:
         lines.append(r"\usepackage[utf8]{inputenc}")
         lines.append(
-            r"\IfFileExists{lmodern.sty}{\IfFileExists{fontenc.sty}{\usepackage[T1]{fontenc}}{}\usepackage{lmodern}}"
-            r"{\DeclareTextSymbolDefault{\textbullet}{OMS}}"
+            r"\IfFileExists{lmodern.sty}{\IfFileExists{fontenc.sty}{\usepackage[T1]{fontenc}}{}\usepackage{lmodern}}{}"
         )
 
     fc = typo.font_family
@@ -312,7 +322,7 @@ def _build_header_footer_setup(profile: BuildProfile) -> str:
         pass
     elif loc == "Header Right (Page X of Y)":
         if hf.show_header:
-            title_esc = latex_escape(profile.cover.team_name or profile.cover.cover_title)
+            title_esc = _safe_latex_escape(profile.cover.team_name or profile.cover.cover_title, profile.project.latex_engine == "pdflatex", "title")
             lines.append(rf"\fancyhead[L]{{\color{{cphf}} \small {title_esc}}}")
             lines.append(r"\fancyhead[R]{\color{cphf} \small Page \thepage{} of \IfFileExists{lastpage.sty}{\pageref*{LastPage}}{?}}")
     else:
@@ -460,6 +470,33 @@ def generate_master_tex(
     heading_setup = _build_heading_style_setup(profile)
     hf_setup = _build_header_footer_setup(profile)
 
+    is_pdflatex = profile.project.latex_engine == "pdflatex"
+
+    def _disp(val: str, fallback: str = "item") -> str:
+        if is_pdflatex and val:
+            val = sanitize_display_for_pdflatex(val, fallback_label=fallback)
+        return latex_escape(val)
+
+    ts1_fallback = ""
+    if is_pdflatex:
+        ts1_fallback = (
+            r"\IfFileExists{lmodern.sty}{}{\AtBeginDocument{%" "\n"
+            r"  \UndeclareTextCommand{\textdollar}{TS1}\UndeclareTextCommand{\textdollar}{OT1}\DeclareTextCommandDefault{\textdollar}{\ensuremath{\mathdollar}}%" "\n"
+            r"  \UndeclareTextCommand{\textbullet}{TS1}\DeclareTextSymbolDefault{\textbullet}{OMS}%" "\n"
+            r"  \UndeclareTextCommand{\textasteriskcentered}{TS1}\DeclareTextSymbolDefault{\textasteriskcentered}{OMS}%" "\n"
+            r"  \UndeclareTextCommand{\textbackslash}{TS1}\DeclareTextSymbolDefault{\textbackslash}{OMS}%" "\n"
+            r"  \UndeclareTextCommand{\textbar}{TS1}\DeclareTextSymbolDefault{\textbar}{OMS}%" "\n"
+            r"  \UndeclareTextCommand{\textbraceleft}{TS1}\DeclareTextSymbolDefault{\textbraceleft}{OMS}%" "\n"
+            r"  \UndeclareTextCommand{\textbraceright}{TS1}\DeclareTextSymbolDefault{\textbraceright}{OMS}%" "\n"
+            r"  \UndeclareTextCommand{\textless}{TS1}\DeclareTextSymbolDefault{\textless}{OML}%" "\n"
+            r"  \UndeclareTextCommand{\textgreater}{TS1}\DeclareTextSymbolDefault{\textgreater}{OML}%" "\n"
+            r"  \UndeclareTextCommand{\textquotesingle}{TS1}\DeclareTextCommandDefault{\textquotesingle}{'}%" "\n"
+            r"  \UndeclareTextCommand{\textasciigrave}{TS1}\DeclareTextCommandDefault{\textasciigrave}{`}%" "\n"
+            r"  \UndeclareTextCommand{\textminus}{TS1}\DeclareTextCommandDefault{\textminus}{\ensuremath{-}}%" "\n"
+            r"  \UndeclareTextCommand{\textdegree}{TS1}\DeclareTextCommandDefault{\textdegree}{\ensuremath{^\circ}}%" "\n"
+            r"}}"
+        )
+
     microtype_line = r"\IfFileExists{microtype.sty}{\usepackage[expansion=false]{microtype}}{}" if typo.enable_microtype else ""
     setspace_line = ""
     if abs(float(typo.line_spacing) - 1.0) > 1e-3:
@@ -483,6 +520,7 @@ def generate_master_tex(
 \tcbuselibrary{{listings, breakable}}
 \usepackage[{geom_opts}]{{geometry}}
 \usepackage{{hyperref}}
+{ts1_fallback}
 \usepackage{{pdfpages}}
 \usepackage{{fancyhdr}}
 \usepackage{{graphicx}}
@@ -564,12 +602,12 @@ def generate_master_tex(
 
     body_start: List[str] = [r"\begin{document}"]
 
-    title_tex = latex_escape(cov.cover_title)
-    subtitle_tex = latex_escape(cov.cover_subtitle)
-    team_tex = latex_escape(cov.team_name)
-    authors_tex = latex_escape(cov.authors)
-    inst_tex = latex_escape(cov.institution)
-    date_tex = r"\today" if cov.cover_date.strip() == r"\today" else latex_escape(cov.cover_date)
+    title_tex = _disp(cov.cover_title, "title")
+    subtitle_tex = _disp(cov.cover_subtitle, "subtitle")
+    team_tex = _disp(cov.team_name, "team")
+    authors_tex = _disp(cov.authors, "authors")
+    inst_tex = _disp(cov.institution, "inst")
+    date_tex = r"\today" if cov.cover_date.strip() == r"\today" else _disp(cov.cover_date, "date")
 
     if cov.include_cover_page:
         align_env = {"left": "flushleft", "right": "flushright"}.get(cov.cover_alignment, "center")
@@ -623,7 +661,7 @@ def generate_master_tex(
             m_info = code_meta.get(orig_f) or code_meta.get(proc_f) or {}
             ln_txt = str(m_info.get("lines", "-"))
             hs_txt = str(m_info.get("hash", "-"))
-            body_start.append(f"{latex_escape(rel)} & {ln_txt} & \\texttt{{{latex_escape(hs_txt)}}} \\\\")
+            body_start.append(f"{_disp(rel, 'file')} & {ln_txt} & \\texttt{{{latex_escape(hs_txt)}}} \\\\")
         body_start.append(r"\bottomrule\end{tabular}\end{center}\vspace{0.6em}")
 
     if cont.custom_before_body_tex.strip():
@@ -681,7 +719,7 @@ def generate_master_tex(
 
         def write_tree(node: dict, depth: int = 1, parent_name: str = "") -> None:
             for name, content in sorted(node.items(), key=_item_sort_key):
-                clean_name = latex_escape(name)
+                clean_name = _disp(name, "dir" if isinstance(content, dict) else "file")
 
                 if isinstance(content, dict):
                     _emit_heading(depth, clean_name)
@@ -690,6 +728,8 @@ def generate_master_tex(
 
                 orig_file, proc_file, rel_path = content
                 ov: ItemOverride = profile.item_overrides.get(rel_path, ItemOverride())
+                safe_typeout_rel = sanitize_text_for_pdflatex(rel_path, for_listings=True)
+                f.write(f"\\typeout{{CP2PDF_FILE:{safe_typeout_rel}}}\n")
 
                 if ov.page_break_before:
                     if cols > 1:
@@ -701,7 +741,7 @@ def generate_master_tex(
 
                 file_base = os.path.splitext(name)[0]
                 display_base = ov.title.strip() if ov.title.strip() else file_base
-                clean_file_base = latex_escape(display_base)
+                clean_file_base = _disp(display_base, "item")
 
                 skip_heading = sec.deduplicate_parent_heading and (file_base.lower() == parent_name.lower()) and not ov.title.strip()
 
@@ -752,7 +792,7 @@ def generate_master_tex(
                     if not skip_heading:
                         _emit_heading(depth, clean_file_base)
                     if ov.notes_before.strip():
-                        f.write(f"\\par\\noindent{{\\small\\itshape {latex_escape(ov.notes_before.strip())}}}\\par\\smallskip\n")
+                        f.write(f"\\par\\noindent{{\\small\\itshape {_disp(ov.notes_before.strip(), 'note')}}}\\par\\smallskip\n")
 
                     ext = os.path.splitext(orig_file)[1].lower()
                     lang = ov.language.strip() if ov.language.strip() else LANGUAGE_BY_EXT.get(ext, "")
@@ -761,7 +801,7 @@ def generate_master_tex(
                     meta_badges: List[str] = []
                     m_info = code_meta.get(orig_file) or code_meta.get(proc_file) or {}
                     if ov.complexity.strip():
-                        meta_badges.append(latex_escape(ov.complexity.strip()))
+                        meta_badges.append(_disp(ov.complexity.strip(), "O"))
                     if code_cfg.show_line_count and "lines" in m_info:
                         meta_badges.append(f"{m_info['lines']}L")
                     if code_cfg.show_code_hash and "hash" in m_info:
@@ -774,11 +814,29 @@ def generate_master_tex(
 
                     proc_tex_path = proc_file.replace('\\', '/')
                     lang_opt = f"language={lang}" if lang else "language={}"
+                    raw_lines = int(m_info.get("raw_lines") or 0)
 
                     if code_cfg.code_container == "listings_plain":
                         f.write(
                             f"\\lstinputlisting[{lang_opt}, title={{{box_title}}}]{{{proc_tex_path}}}\n"
                         )
+                    elif cols > 1 and raw_lines > 600:
+                        # Split huge files across breakable chunks so TeX boxes inside multicols stay within capacity.
+                        chunk = 500
+                        for start_ln in range(1, raw_lines + 1, chunk):
+                            end_ln = min(raw_lines, start_ln + chunk - 1)
+                            chunk_title = box_title if start_ln == 1 else rf"\textbf{{{header_left}}} \hfill {{\scriptsize [lines {start_ln}--{end_ln}]}}"
+                            f.write(
+                                f"\\begin{{tcolorbox}}[\n"
+                                f"    title={{{chunk_title}}},\n"
+                                f"    breakable,\n"
+                                f"    left={code_cfg.box_padding_left}, right={code_cfg.box_padding_right}, "
+                                f"top={code_cfg.box_padding_top}, bottom={code_cfg.box_padding_bottom},\n"
+                                f"    {tcb_style}\n"
+                                f"]\n"
+                                f"\\lstinputlisting[{lang_opt}, firstline={start_ln}, lastline={end_ln}, firstnumber={start_ln}, frame=none, backgroundcolor={{}}, aboveskip=0pt, belowskip=0pt]{{{proc_tex_path}}}\n"
+                                f"\\end{{tcolorbox}}\n"
+                            )
                     else:
                         f.write(
                             f"\\begin{{tcolorbox}}[\n"

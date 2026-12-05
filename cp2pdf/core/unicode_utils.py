@@ -1,7 +1,9 @@
-"""UTF-8 sanitization helpers for 8-bit pdflatex and the LaTeX listings package."""
+"""UTF-8, control-character, and ASCII filename sanitization helpers for TeX engines."""
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import unicodedata
 
@@ -11,11 +13,14 @@ _STRIP_CODEPOINTS = frozenset(
     + [0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0xFEFF]
 )
 
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
 _SYMBOL_TO_ASCII = {
     "\u00a0": " ",      # NBSP
     "\u2002": " ",      # en space
     "\u2003": " ",      # em space
     "\u2009": " ",      # thin space
+    "\u202f": " ",      # narrow NBSP
     "\u2010": "-",
     "\u2011": "-",
     "\u2012": "-",
@@ -40,18 +45,68 @@ _SYMBOL_TO_ASCII = {
     "\u21d0": "<=",
     "\u21d2": "=>",
     "\u21d4": "<=>",
+    "\u2208": "in",     # element of
+    "\u2209": "notin",
+    "\u2211": "sum",    # summation
+    "\u220f": "prod",   # product
     "\u2212": "-",      # minus
+    "\u221a": "sqrt",   # radical
     "\u221e": "inf",    # infinity
+    "\u2229": "and",    # intersection
+    "\u222a": "or",     # union
     "\u2248": "~=",     # approx
     "\u2260": "!=",     # neq
     "\u2261": "==",     # equiv
     "\u2264": "<=",     # leq
     "\u2265": ">=",     # geq
+    "\u2282": "sub",    # subset
+    "\u2286": "subeq",  # subseteq
+    "\u2295": "xor",    # oplus
+    "\u2308": "ceil(",
+    "\u2309": ")",
+    "\u230a": "floor(",
+    "\u230b": ")",
     "\u00d7": "x",      # times
     "\u00f7": "/",      # div
     "\u00b1": "+/-",    # plus-minus
+    "\u00b2": "^2",
+    "\u00b3": "^3",
     "\u00b7": "*",      # middle dot
     "\u00b0": " deg",   # degree
+    "\u2070": "^0",
+    "\u00b9": "^1",
+    "\u2074": "^4",
+    "\u2075": "^5",
+    "\u2076": "^6",
+    "\u2077": "^7",
+    "\u2078": "^8",
+    "\u2079": "^9",
+    "\u2080": "_0",
+    "\u2081": "_1",
+    "\u2082": "_2",
+    "\u2083": "_3",
+    "\u2084": "_4",
+    "\u2085": "_5",
+    "\u2086": "_6",
+    "\u2087": "_7",
+    "\u2088": "_8",
+    "\u2089": "_9",
+    "\u03b1": "alpha",
+    "\u03b2": "beta",
+    "\u03b3": "gamma",
+    "\u03b4": "delta",
+    "\u03b5": "eps",
+    "\u03b8": "theta",
+    "\u03bb": "lambda",
+    "\u03bc": "mu",
+    "\u03c0": "pi",
+    "\u03c3": "sigma",
+    "\u03c4": "tau",
+    "\u03c6": "phi",
+    "\u03c9": "omega",
+    "\u0394": "Delta",
+    "\u03a3": "Sigma",
+    "\u03a9": "Omega",
     "\u2713": "[OK]",   # check mark
     "\u2714": "[OK]",   # heavy check mark
     "\u2705": "[OK]",   # white heavy check mark
@@ -92,6 +147,13 @@ for _cp in range(0x2500, 0x2580):
 _LST_BLOCK_RE = re.compile(r"(\\begin\{lstlisting\}(?:\[[^\]]*\])?[\s\S]*?\\end\{lstlisting\})")
 
 
+def strip_control_chars(text: str) -> str:
+    """Remove raw ASCII control characters (except tab/LF/CR) that crash TeX."""
+    if not text:
+        return text
+    return _CONTROL_CHAR_RE.sub("", text)
+
+
 def _fallback_ascii(ch: str) -> str:
     decomposed = unicodedata.normalize("NFKD", ch)
     ascii_only = "".join(c for c in decomposed if ord(c) < 128)
@@ -102,6 +164,7 @@ def sanitize_text_for_pdflatex(text: str, for_listings: bool = False) -> str:
     """Make text safe for 8-bit pdflatex (and pure 7-bit ASCII when inside listings)."""
     if not text:
         return text
+    text = strip_control_chars(text)
     if text.isascii():
         return text
 
@@ -117,17 +180,44 @@ def sanitize_text_for_pdflatex(text: str, for_listings: bool = False) -> str:
         if mapped is not None:
             out.append(mapped)
             continue
-        if not for_listings and 0x00C0 <= cp <= 0x024F:
-            # Latin-1 / Latin Extended letters are handled by inputenc[utf8].
+        if not for_listings and 0x00C0 <= cp <= 0x00FF:
+            # Latin-1 accented letters are supported across both OT1 and T1 under inputenc[utf8].
             out.append(ch)
             continue
         out.append(_fallback_ascii(ch))
     return "".join(out)
 
 
+def sanitize_display_for_pdflatex(text: str, fallback_label: str = "item") -> str:
+    """Sanitize a display title/label for pdflatex, substituting a readable tag if all glyphs become '?'."""
+    if not text:
+        return text
+    cleaned = sanitize_text_for_pdflatex(text, for_listings=False)
+    if not text.isascii():
+        stripped = cleaned.replace("?", "").strip(" _-.")
+        if not stripped:
+            digest = hashlib.md5(text.encode("utf-8", errors="replace")).hexdigest()[:6]
+            return f"{fallback_label}_{digest}"
+    return cleaned
+
+
+def make_ascii_filename(filename: str, unique_seed: str) -> str:
+    """Produce a pure-ASCII filename '<hash6>_<safe_stem><safe_ext>' for build_dir staging."""
+    stem, ext = os.path.splitext(filename)
+    digest = hashlib.md5(unique_seed.encode("utf-8", errors="replace")).hexdigest()[:6]
+    safe_stem = "".join(c if (c.isascii() and (c.isalnum() or c in "-_")) else "_" for c in stem).strip("_")
+    if not safe_stem:
+        safe_stem = "file"
+    safe_ext = "".join(c for c in ext if c.isascii() and (c.isalnum() or c == "."))
+    return f"{digest}_{safe_stem[:48]}{safe_ext}"
+
+
 def sanitize_tex_for_pdflatex(tex_src: str) -> str:
     """Sanitize a LaTeX fragment for pdflatex, forcing listings blocks to pure ASCII."""
-    if not tex_src or tex_src.isascii():
+    if not tex_src:
+        return tex_src
+    tex_src = strip_control_chars(tex_src)
+    if tex_src.isascii():
         return tex_src
     parts = _LST_BLOCK_RE.split(tex_src)
     result: list[str] = []

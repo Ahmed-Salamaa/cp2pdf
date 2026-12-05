@@ -3,11 +3,47 @@
 from __future__ import annotations
 
 import os
-from typing import Dict, Iterable, Optional
+import re
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from cp2pdf.resources import get_resource_path
 
 _UNLIMITED_TOKENS = {"0", "-1", "none", "null", "unlimited", "open", "inf", "infinite"}
+_TMP_DIR_RE = re.compile(r"/tmp/tmp[A-Za-z0-9_]+")
+
+
+def get_app_env() -> str:
+    """Return 'production' when CP2PDF_ENV is production/prod, otherwise 'development'."""
+    val = (os.environ.get("CP2PDF_ENV") or "development").strip().lower()
+    if val in ("production", "prod"):
+        return "production"
+    return "development"
+
+
+def is_dev_mode() -> bool:
+    """Return True when running in development mode (verbose paths and tracebacks)."""
+    return get_app_env() == "development"
+
+
+def redact_server_paths(text: str, replacements: Optional[List[Tuple[str, str]]] = None) -> str:
+    """Replace internal server filesystem paths with clean placeholders in production mode."""
+    if not text or is_dev_mode():
+        return text
+    out = text
+    if replacements:
+        expanded: List[Tuple[str, str]] = []
+        for raw, label in replacements:
+            if not raw:
+                continue
+            expanded.append((raw, label))
+            norm = raw.replace("\\", "/")
+            if norm != raw:
+                expanded.append((norm, label))
+        expanded.sort(key=lambda item: len(item[0]), reverse=True)
+        for prefix, label in expanded:
+            out = out.replace(prefix, label)
+    out = _TMP_DIR_RE.sub("<build>", out)
+    return out
 
 
 def _strip_quotes(val: str) -> str:

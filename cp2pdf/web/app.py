@@ -10,12 +10,14 @@ import os
 import re
 import secrets
 import shutil
+import sys
+import traceback
 from http.cookies import SimpleCookie
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs
 
 from cp2pdf.core.profile import BUILTIN_PRESETS, BuildProfile, PROFILE_SCHEMA
-from cp2pdf.env import load_dotenv
+from cp2pdf.env import get_app_env, is_dev_mode, load_dotenv
 from cp2pdf.resources import get_resource_path
 from cp2pdf.web.storage import PathSecurityError, RateLimitError, WorkspaceManager
 
@@ -79,6 +81,8 @@ class CP2PDFWebApp:
         sess_headers: List[tuple[str, str]] = [self._session_cookie_header(environ, sid)] if is_new_session else []
 
         try:
+            if path.startswith("/api/"):
+                self.manager.maybe_run_maintenance()
             if path == "/" or path == "/index.html":
                 return self._serve_static(environ, start_response, "index.html", extra_headers=sess_headers)
             if path.startswith("/static/"):
@@ -160,6 +164,18 @@ class CP2PDFWebApp:
                     start_response,
                     "200 OK",
                     self.manager.preview_tex(m_prev.group(1), owner_hash, raw_profile=raw_prof),
+                    extra_headers=sess_headers,
+                )
+
+            m_scan = re.fullmatch(r"/api/projects/([A-Za-z0-9_-]+)/scan", path)
+            if m_scan and method == "POST":
+                payload = self._read_json_body(environ)
+                raw_prof = payload.get("profile") if isinstance(payload, dict) else None
+                return self._json(
+                    environ,
+                    start_response,
+                    "200 OK",
+                    self.manager.scan_project(m_scan.group(1), owner_hash, raw_profile=raw_prof),
                     extra_headers=sess_headers,
                 )
 
@@ -248,7 +264,22 @@ class CP2PDFWebApp:
         except ValueError as exc:
             return self._json(environ, start_response, "400 Bad Request", {"error": str(exc)}, extra_headers=sess_headers)
         except Exception as exc:
-            return self._json(environ, start_response, "500 Internal Server Error", {"error": str(exc)}, extra_headers=sess_headers)
+            if is_dev_mode():
+                return self._json(
+                    environ,
+                    start_response,
+                    "500 Internal Server Error",
+                    {"error": str(exc), "traceback": traceback.format_exc()},
+                    extra_headers=sess_headers,
+                )
+            traceback.print_exc(file=sys.stderr)
+            return self._json(
+                environ,
+                start_response,
+                "500 Internal Server Error",
+                {"error": "Internal server error"},
+                extra_headers=sess_headers,
+            )
 
     def _read_body(self, environ: Dict[str, Any]) -> bytes:
         try:
@@ -366,7 +397,16 @@ class CP2PDFWebApp:
             environ,
             start_response,
             "200 OK",
-            {"ok": True, "version": "2.0.0", "multi_user": True, "tools": tools, "queue": stats},
+            {
+                "ok": True,
+                "version": "2.0.0",
+                "mode": get_app_env(),
+                "multi_user": True,
+                "retention_seconds": int(self.manager.retention_seconds),
+                "job_retention_seconds": int(self.manager.job_retention_seconds),
+                "tools": tools,
+                "queue": stats,
+            },
             extra_headers=extra_headers,
         )
 
