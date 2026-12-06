@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
 from cp2pdf.config import DOC_EXTENSIONS
-from cp2pdf.core import tools
+from cp2pdf.core import arabic_renderer, tools
 from cp2pdf.core.code_processor import preprocess_code_file
 from cp2pdf.core.md_converter import convert_markdown_files
 from cp2pdf.core.pdf_compiler import CompileOutcome, compile_pdf
@@ -114,6 +114,46 @@ def _detect_arabic_in_job(profile: BuildProfile, files: List[str], target_dir: s
     return False
 
 
+def _resolve_arabic_strategy(
+    profile: BuildProfile,
+    files: List[str],
+    target_dir: str,
+    build_dir: str,
+) -> Tuple[str, bool, Optional[arabic_renderer.ArabicVectorRenderer], List[Tuple[str, str]]]:
+    """Choose effective TeX engine and Arabic shaping backend (Unicode fontspec vs pdflatex vector)."""
+    arabic_wanted = _detect_arabic_in_job(profile, files, target_dir)
+    effective_engine = tools.resolve_effective_engine(
+        profile.project.latex_engine,
+        needs_unicode=arabic_wanted,
+    )
+    arabic_active = arabic_wanted and (effective_engine != "pdflatex")
+    ar_renderer: Optional[arabic_renderer.ArabicVectorRenderer] = None
+    notes: List[Tuple[str, str]] = []
+
+    if arabic_wanted and effective_engine == "pdflatex":
+        if arabic_renderer.is_available():
+            ar_renderer = arabic_renderer.ArabicVectorRenderer(
+                os.path.join(build_dir, "ar-glyphs"),
+                rel_prefix="build/ar-glyphs",
+                font_family=getattr(profile.typography, "arabic_font", ""),
+                comment_color_hex=profile.code.comment_color,
+                text_color_hex=profile.code.identifier_color,
+            )
+            notes.append(("info", "Arabic text detected on pdflatex — rendering vector Arabic snippets."))
+        else:
+            notes.append(
+                (
+                    "warn",
+                    "Arabic text detected, but neither a Unicode LaTeX engine (xelatex/lualatex/tectonic) "
+                    "nor Pango/Cairo is available; falling back to ASCII sanitization.",
+                )
+            )
+    elif arabic_active and effective_engine != profile.project.latex_engine:
+        notes.append(("info", f"Arabic text detected — switching TeX engine to {effective_engine} for Unicode RTL shaping."))
+
+    return effective_engine, arabic_active, ar_renderer, notes
+
+
 def _prepare_files(
     files: List[str],
     build_dir: str,
@@ -124,6 +164,7 @@ def _prepare_files(
     diagnostics: Optional[List[str]] = None,
     effective_engine: Optional[str] = None,
     arabic_active: bool = False,
+    arabic_renderer: Optional[arabic_renderer.ArabicVectorRenderer] = None,
 ) -> Tuple[List[str], Dict[str, dict], int]:
     """Preprocess code files (strip/hash/line-count) and convert markdown files."""
     code_meta: Dict[str, dict] = {}
@@ -134,7 +175,7 @@ def _prepare_files(
     ascii_safe = engine == "pdflatex"
     for fpath in files:
         if fpath.lower().endswith(DOC_EXTENSIONS):
-            if not fpath.lower().endswith(".md") and not fpath.isascii():
+            if not fpath.lower().endswith(".md") and (fpath.lower().endswith(".pdf") or not fpath.isascii()):
                 staged = os.path.join(build_dir, make_ascii_filename(os.path.basename(fpath), fpath))
                 shutil.copy2(fpath, staged)
                 pre_code_files.append(staged)
@@ -147,6 +188,9 @@ def _prepare_files(
                 profile.code,
                 ascii_safe=ascii_safe,
                 arabic_escape=arabic_active,
+                arabic_renderer=arabic_renderer,
+                comment_color_hex=profile.code.comment_color,
+                text_color_hex=profile.code.identifier_color,
             )
             code_meta[fpath] = meta
             code_meta[proc_p] = meta
@@ -159,7 +203,7 @@ def _prepare_files(
         content_cfg=profile.content,
         pandoc_timeout_sec=pandoc_timeout_sec,
         svg_timeout_sec=svg_timeout_sec,
-        ascii_safe=ascii_safe,
+        ascii_safe=(ascii_safe and arabic_renderer is None),
         repo_root=repo_root,
         diagnostics=diagnostics,
     )
@@ -181,12 +225,12 @@ def generate_preview_tex_string(
         return "% No files selected.\n", {"files": 0, "lines": 0}
 
     _compile_to, pandoc_to, svg_to = _resolve_mode_timeouts(is_web=is_web)
-    arabic_wanted = _detect_arabic_in_job(profile, chosen, target_dir)
-    effective_engine = tools.resolve_effective_engine(profile.project.latex_engine, needs_unicode=arabic_wanted)
-    arabic_active = arabic_wanted and (effective_engine != "pdflatex")
     with tempfile.TemporaryDirectory() as tmp:
         build_dir = os.path.join(tmp, "build")
         os.makedirs(build_dir, exist_ok=True)
+        effective_engine, arabic_active, ar_renderer, _notes = _resolve_arabic_strategy(
+            profile, chosen, target_dir, build_dir
+        )
         processed, code_meta, total_lines = _prepare_files(
             chosen,
             build_dir,
@@ -196,6 +240,7 @@ def generate_preview_tex_string(
             repo_root=target_dir,
             effective_engine=effective_engine,
             arabic_active=arabic_active,
+            arabic_renderer=ar_renderer,
         )
         master_tex = os.path.join(tmp, "master.tex")
         generate_master_tex(
@@ -207,6 +252,7 @@ def generate_preview_tex_string(
             code_meta=code_meta,
             effective_engine=effective_engine,
             arabic_active=arabic_active,
+            arabic_renderer=ar_renderer,
         )
         with open(master_tex, "r", encoding="utf-8", errors="replace") as f:
             return f.read(), {"files": len(chosen), "lines": total_lines}
@@ -288,21 +334,15 @@ def run_build_pipeline(
             sub_profile = profile.clone()
             sub_profile.cover.cover_title = job_title
 
-            arabic_wanted = _detect_arabic_in_job(sub_profile, file_subset, target_dir)
-            effective_engine = tools.resolve_effective_engine(
-                sub_profile.project.latex_engine,
-                needs_unicode=arabic_wanted,
+            effective_engine, arabic_active, ar_renderer, strategy_notes = _resolve_arabic_strategy(
+                sub_profile, file_subset, target_dir, build_dir
             )
-            arabic_active = arabic_wanted and (effective_engine != "pdflatex")
-            if arabic_wanted and effective_engine == "pdflatex":
-                msg = (
-                    "Arabic text detected, but no Unicode LaTeX engine (xelatex/lualatex/tectonic with fontspec) "
-                    "is available; falling back to pdflatex (Arabic characters will be replaced)."
-                )
-                result.warnings.append(msg)
-                _emit(f"WARNING: {msg}")
-            elif arabic_active and effective_engine != sub_profile.project.latex_engine:
-                _emit(f"Arabic text detected — switching TeX engine to {effective_engine} for Unicode RTL shaping.")
+            for kind, msg in strategy_notes:
+                if kind == "warn":
+                    result.warnings.append(msg)
+                    _emit(f"WARNING: {msg}")
+                else:
+                    _emit(msg)
 
             prep_diags: List[str] = []
             processed, code_meta, subset_lines = _prepare_files(
@@ -315,6 +355,7 @@ def run_build_pipeline(
                 diagnostics=prep_diags,
                 effective_engine=effective_engine,
                 arabic_active=arabic_active,
+                arabic_renderer=ar_renderer,
             )
             for msg in prep_diags:
                 result.warnings.append(msg)
@@ -332,6 +373,7 @@ def run_build_pipeline(
                 safe_mode=safe_mode,
                 effective_engine=effective_engine,
                 arabic_active=arabic_active,
+                arabic_renderer=ar_renderer,
             )
 
             art = ArtifactOutput(label=label)

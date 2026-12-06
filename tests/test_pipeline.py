@@ -6,7 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from cp2pdf.core import tools
+from cp2pdf.core import arabic_renderer, tools
 from cp2pdf.core.code_processor import compute_kactl_hash, preprocess_code_file
 from cp2pdf.core.md_converter import pre_process_md
 from cp2pdf.core.pipeline import generate_preview_tex_string, run_build_pipeline
@@ -177,15 +177,53 @@ class TestAdvancedPipeline(unittest.TestCase):
             self.assertIn(r"Renderer=HarfBuzz", lua_src)
             self.assertIn(r"\textdir TRT", lua_src)
 
-            # Fallback warning when no Unicode TeX engine is available
+            # Fallback warning when neither a Unicode TeX engine nor vector Arabic renderer is available
             p_fb = get_preset_profile("default")
             p_fb.project.target_dir = repo
             p_fb.project.output_dir = os.path.join(tmp, "fb_out")
             p_fb.project.latex_engine = "pdflatex"
             p_fb.project.compile_passes = 1
             with mock.patch("cp2pdf.core.tools.is_unicode_engine_available", return_value=False):
-                fb_res = run_build_pipeline(p_fb)
+                with mock.patch("cp2pdf.core.arabic_renderer.is_available", return_value=False):
+                    fb_res = run_build_pipeline(p_fb)
             self.assertTrue(any("Arabic text detected" in w for w in fb_res.warnings), fb_res.warnings)
+
+            # End-to-end pdflatex + vector Arabic snippet rendering (even with Unicode engines disabled)
+            if arabic_renderer.is_available():
+                vec_repo = os.path.join(tmp, "vec_repo")
+                vec_out = os.path.join(tmp, "vec_out")
+                os.makedirs(vec_repo, exist_ok=True)
+                with open(os.path.join(vec_repo, "segment_tree.cpp"), "w", encoding="utf-8") as sf:
+                    sf.write(
+                        "#include <vector>\n"
+                        "// خوارزمية شجرة المقاطع\n"
+                        "struct LazySegTree {\n"
+                        "    int n;\n"
+                        "    // تجربةdddddتجربة\n"
+                        "};\n"
+                    )
+                with open(os.path.join(vec_repo, "ملاحظات.md"), "w", encoding="utf-8") as mf:
+                    mf.write("# ملخص\nنص عربي مع تعقيد $O(\\log N)$.\n")
+
+                p_vec = get_preset_profile("default")
+                p_vec.project.target_dir = vec_repo
+                p_vec.project.output_dir = vec_out
+                p_vec.project.latex_engine = "pdflatex"
+                p_vec.project.compile_passes = 1
+                p_vec.project.output_format = "both"
+                p_vec.cover.cover_title = "مرجع المسابقات"
+                with mock.patch("cp2pdf.core.tools.is_unicode_engine_available", return_value=False):
+                    vec_res = run_build_pipeline(p_vec)
+                self.assertTrue(vec_res.success, vec_res.log_text)
+                self.assertTrue(os.path.exists(vec_res.artifacts[0].pdf_path))
+                self.assertGreaterEqual(vec_res.artifacts[0].page_count, 1)
+                with open(vec_res.artifacts[0].tex_path, "r", encoding="utf-8") as tf:
+                    vec_tex = tf.read()
+                self.assertIn(r"\cpArImg{", vec_tex)
+                display_lines = "\n".join(
+                    ln for ln in vec_tex.splitlines() if not ln.startswith(r"\typeout{CP2PDF_FILE:")
+                )
+                self.assertNotIn("?????", display_lines)
 
             # Real end-to-end Unicode compilation when an engine is installed on this host
             if any(tools.is_unicode_engine_available(e) for e in ("xelatex", "lualatex", "tectonic")):
