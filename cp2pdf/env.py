@@ -152,8 +152,8 @@ def load_settings(data_dir: Optional[str] = None) -> AppSettings:
         port=port,
         trust_proxy=env_bool("CP2PDF_TRUST_PROXY", False),
         data_dir=resolved_data,
-        max_upload_mb=env_int("CP2PDF_MAX_UPLOAD_MB", 32, minimum=1),
-        max_disk_mb=env_int("CP2PDF_MAX_DISK_MB", 2048, minimum=16),
+        max_upload_mb=env_int("CP2PDF_MAX_UPLOAD_MB", 128, minimum=1),
+        max_disk_mb=env_int("CP2PDF_MAX_DISK_MB", 4096, minimum=16),
         max_projects_per_user=env_int("CP2PDF_MAX_PROJECTS_PER_USER", 20, minimum=1),
         max_builds_per_min=env_int("CP2PDF_MAX_BUILDS_PER_MIN", 12, minimum=0),
         max_active_builds_per_user=env_int("CP2PDF_MAX_ACTIVE_BUILDS_PER_USER", 2, minimum=1),
@@ -161,7 +161,7 @@ def load_settings(data_dir: Optional[str] = None) -> AppSettings:
         job_retention_seconds=env_float("CP2PDF_JOB_RETENTION_MINUTES", 30.0, minimum=1.0) * 60.0,
         max_jobs_per_project=env_int("CP2PDF_MAX_JOBS_PER_PROJECT", 2, minimum=1),
         cleanup_interval_sec=env_float("CP2PDF_CLEANUP_INTERVAL_SEC", 120.0, minimum=15.0),
-        md_cache_max_mb=env_int("CP2PDF_MD_CACHE_MAX_MB", 64, minimum=4),
+        md_cache_max_mb=env_int("CP2PDF_MD_CACHE_MAX_MB", 128, minimum=4),
         build_threads=env_int("CP2PDF_BUILD_THREADS", 2, minimum=1),
         prerender_pages=env_int("CP2PDF_PRERENDER_PAGES", 3, minimum=1),
         render_dpi=env_int("CP2PDF_RENDER_DPI", 125, minimum=72),
@@ -175,27 +175,10 @@ def _strip_quotes(val: str) -> str:
     return val
 
 
-def load_dotenv(dotenv_path: Optional[str] = None, override: bool = False) -> Dict[str, str]:
-    """
-    Load KEY=VALUE pairs from a .env file into os.environ.
-    Searches: explicit dotenv_path -> CP2PDF_ENV_FILE -> cwd/.env -> repo_root/.env.
-    """
-    candidates = []
-    if dotenv_path:
-        candidates.append(dotenv_path)
-    elif os.environ.get("CP2PDF_ENV_FILE"):
-        candidates.append(os.environ["CP2PDF_ENV_FILE"])
-    else:
-        candidates.append(os.path.join(os.getcwd(), ".env"))
-        candidates.append(get_resource_path(".env"))
-
-    target = next((p for p in candidates if p and os.path.isfile(p)), None)
-    if not target:
-        return {}
-
-    loaded: Dict[str, str] = {}
+def _parse_dotenv_file(path: str) -> Dict[str, str]:
+    parsed: Dict[str, str] = {}
     try:
-        with open(target, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
             for raw_line in f:
                 line = raw_line.strip()
                 if not line or line.startswith("#"):
@@ -208,12 +191,53 @@ def load_dotenv(dotenv_path: Optional[str] = None, override: bool = False) -> Di
                 key = key.strip()
                 if not key:
                     continue
-                val = _strip_quotes(val.strip())
-                loaded[key] = val
-                if override or key not in os.environ:
-                    os.environ[key] = val
+                parsed[key] = _strip_quotes(val.strip())
     except OSError:
         return {}
+    return parsed
+
+
+def load_dotenv(
+    dotenv_path: Optional[str] = None,
+    override: bool = False,
+    include_defaults: Optional[bool] = None,
+) -> Dict[str, str]:
+    """
+    Load KEY=VALUE pairs into os.environ with precedence:
+      os.environ > user .env > .env.example (when include_defaults is enabled).
+    Searches user .env in: explicit dotenv_path -> CP2PDF_ENV_FILE -> cwd/.env -> resource .env.
+    """
+    if dotenv_path:
+        defaults_enabled = False if include_defaults is None else include_defaults
+        user_target = dotenv_path if os.path.isfile(dotenv_path) else None
+    else:
+        defaults_enabled = True if include_defaults is None else include_defaults
+        user_candidates = [
+            os.environ.get("CP2PDF_ENV_FILE"),
+            os.path.join(os.getcwd(), ".env"),
+            get_resource_path(".env"),
+        ]
+        user_target = next((p for p in user_candidates if p and os.path.isfile(p)), None)
+
+    loaded: Dict[str, str] = {}
+    defaults_target: Optional[str] = None
+    if defaults_enabled:
+        defaults_candidates = [
+            os.path.join(os.getcwd(), ".env.example"),
+            get_resource_path(".env.example"),
+        ]
+        defaults_target = next((p for p in defaults_candidates if p and os.path.isfile(p)), None)
+        if defaults_target and (
+            not user_target or os.path.realpath(defaults_target) != os.path.realpath(user_target)
+        ):
+            loaded.update(_parse_dotenv_file(defaults_target))
+
+    if user_target:
+        loaded.update(_parse_dotenv_file(user_target))
+
+    for key, val in loaded.items():
+        if override or key not in os.environ:
+            os.environ[key] = val
     return loaded
 
 

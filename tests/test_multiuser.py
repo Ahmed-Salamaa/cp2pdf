@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import yaml
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from cp2pdf.core.pipeline import _resolve_mode_timeouts
@@ -177,6 +179,16 @@ class TestMultiUserWeb(unittest.TestCase):
         self.assertIn(r"\newcommand{\myok}{1}", cleaned)
 
     def test_dotenv_and_local_open_vs_web_bounded_timeouts(self):
+        timeout_keys = (
+            "CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC",
+            "CP2PDF_LOCAL_TOOL_TIMEOUT_SEC",
+            "CP2PDF_WEB_COMPILE_TIMEOUT_SEC",
+            "CP2PDF_COMPILE_TIMEOUT_SEC",
+            "CP2PDF_WEB_PANDOC_TIMEOUT_SEC",
+            "CP2PDF_WEB_SVG_TIMEOUT_SEC",
+            "CP2PDF_WEB_RENDER_TIMEOUT_SEC",
+            "CP2PDF_GITHUB_TIMEOUT_SEC",
+        )
         with tempfile.TemporaryDirectory() as td:
             env_file = os.path.join(td, ".env")
             with open(env_file, "w", encoding="utf-8") as f:
@@ -184,26 +196,51 @@ class TestMultiUserWeb(unittest.TestCase):
                     "# comment\n"
                     "CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC=0\n"
                     "CP2PDF_WEB_COMPILE_TIMEOUT_SEC='240'\n"
+                    "CP2PDF_WEB_PANDOC_TIMEOUT_SEC=90\n"
+                    "CP2PDF_WEB_SVG_TIMEOUT_SEC=45\n"
+                    "CP2PDF_WEB_RENDER_TIMEOUT_SEC=90\n"
                     "export CP2PDF_TEST_QUOTED=\"hello world\"\n"
                 )
 
             with mock.patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC", None)
-                os.environ.pop("CP2PDF_WEB_COMPILE_TIMEOUT_SEC", None)
+                for key in timeout_keys:
+                    os.environ.pop(key, None)
                 os.environ["CP2PDF_TEST_QUOTED"] = "preexisting"
+
+                # Unset defaults: both local and web modes run with no timeout limits
+                self.assertEqual(_resolve_mode_timeouts(is_web=False), (None, None, None))
+                self.assertEqual(_resolve_mode_timeouts(is_web=True), (None, None, None))
+
+                default_app = create_app(data_dir=os.path.join(td, "default_app"))
+                try:
+                    self.assertIsNone(default_app.manager.render_timeout_sec)
+                    st, _, body = _call_wsgi(default_app, "GET", "/api/health")
+                    self.assertTrue(st.startswith("200"))
+                    health = json.loads(body.decode("utf-8"))
+                    self.assertIsNone(health["queue"]["compile_timeout_sec"])
+                finally:
+                    default_app.manager.close()
+
+                # Re-pop timeout keys loaded from repo .env, then load custom bounded overrides
+                for key in timeout_keys:
+                    os.environ.pop(key, None)
 
                 loaded = load_dotenv(dotenv_path=env_file, override=False)
                 self.assertEqual(loaded["CP2PDF_WEB_COMPILE_TIMEOUT_SEC"], "240")
                 self.assertEqual(os.environ["CP2PDF_TEST_QUOTED"], "preexisting")
 
                 self.assertEqual(_resolve_mode_timeouts(is_web=False), (None, None, None))
-                self.assertEqual(_resolve_mode_timeouts(is_web=True), (240, 60, 30))
+                self.assertEqual(_resolve_mode_timeouts(is_web=True), (240, 90, 45))
 
-                app = create_app(data_dir=td)
-                st, _, body = _call_wsgi(app, "GET", "/api/health")
-                self.assertTrue(st.startswith("200"))
-                health = json.loads(body.decode("utf-8"))
-                self.assertEqual(health["queue"]["compile_timeout_sec"], 240)
+                app = create_app(data_dir=os.path.join(td, "override_app"))
+                try:
+                    self.assertEqual(app.manager.render_timeout_sec, 90)
+                    st, _, body = _call_wsgi(app, "GET", "/api/health")
+                    self.assertTrue(st.startswith("200"))
+                    health = json.loads(body.decode("utf-8"))
+                    self.assertEqual(health["queue"]["compile_timeout_sec"], 240)
+                finally:
+                    app.manager.close()
 
             self.assertIsNone(resolve_timeout(["NONEXISTENT_KEY"], default=None))
 
@@ -278,6 +315,14 @@ class TestMultiUserWeb(unittest.TestCase):
                     app.manager.close()
 
     def test_centralized_load_settings_overrides(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for key in ("CP2PDF_MAX_UPLOAD_MB", "CP2PDF_MAX_DISK_MB", "CP2PDF_MD_CACHE_MAX_MB"):
+                os.environ.pop(key, None)
+            default_cfg = load_settings()
+            self.assertEqual(default_cfg.max_upload_mb, 128)
+            self.assertEqual(default_cfg.max_disk_mb, 4096)
+            self.assertEqual(default_cfg.md_cache_max_mb, 128)
+
         with mock.patch.dict(
             os.environ,
             {
@@ -301,6 +346,69 @@ class TestMultiUserWeb(unittest.TestCase):
             self.assertEqual(cfg.render_dpi, 150)
             self.assertEqual(cfg.tex_extra_mem, 25000000)
             self.assertEqual(cfg.retention_seconds, 45 * 60.0)
+
+    def test_env_example_single_source_of_truth(self):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        test_keys = ("CP2PDF_TEST_S1", "CP2PDF_TEST_S2", "CP2PDF_TEST_S3")
+
+        with tempfile.TemporaryDirectory() as td:
+            ex_file = os.path.join(td, ".env.example")
+            with open(ex_file, "w", encoding="utf-8") as f:
+                f.write(
+                    "CP2PDF_TEST_S1=from_example\n"
+                    "CP2PDF_TEST_S2=from_example\n"
+                    "CP2PDF_TEST_S3=from_example\n"
+                )
+
+            with mock.patch("os.getcwd", return_value=td):
+                with mock.patch.dict(os.environ, {"CP2PDF_TEST_S3": "from_os_env"}, clear=False):
+                    for k in ("CP2PDF_TEST_S1", "CP2PDF_TEST_S2"):
+                        os.environ.pop(k, None)
+                    loaded = load_dotenv()
+                    self.assertEqual(loaded["CP2PDF_TEST_S1"], "from_example")
+                    self.assertEqual(os.environ["CP2PDF_TEST_S1"], "from_example")
+                    self.assertEqual(os.environ["CP2PDF_TEST_S2"], "from_example")
+                    self.assertEqual(os.environ["CP2PDF_TEST_S3"], "from_os_env")
+
+                with open(os.path.join(td, ".env"), "w", encoding="utf-8") as f:
+                    f.write("CP2PDF_TEST_S2=from_dotenv\nCP2PDF_TEST_S3=from_dotenv\n")
+
+                with mock.patch.dict(os.environ, {"CP2PDF_TEST_S3": "from_os_env"}, clear=False):
+                    for k in ("CP2PDF_TEST_S1", "CP2PDF_TEST_S2"):
+                        os.environ.pop(k, None)
+                    loaded2 = load_dotenv()
+                    self.assertEqual(loaded2["CP2PDF_TEST_S1"], "from_example")
+                    self.assertEqual(loaded2["CP2PDF_TEST_S2"], "from_dotenv")
+                    self.assertEqual(os.environ["CP2PDF_TEST_S1"], "from_example")
+                    self.assertEqual(os.environ["CP2PDF_TEST_S2"], "from_dotenv")
+                    self.assertEqual(os.environ["CP2PDF_TEST_S3"], "from_os_env")
+
+            for k in test_keys:
+                os.environ.pop(k, None)
+
+        with open(os.path.join(repo_root, "Dockerfile"), "r", encoding="utf-8") as f:
+            dockerfile = f.read()
+        self.assertIn(".env.example", dockerfile)
+        for dup in (
+            "CP2PDF_WEB_COMPILE_TIMEOUT_SEC",
+            "CP2PDF_MAX_UPLOAD_MB",
+            "CP2PDF_RETENTION_HOURS",
+            "CP2PDF_MD_CACHE_MAX_MB",
+        ):
+            self.assertNotIn(dup, dockerfile)
+
+        with open(os.path.join(repo_root, "docker-compose.yml"), "r", encoding="utf-8") as f:
+            compose = yaml.safe_load(f)
+        env_files = compose["services"]["cp2pdf-web"]["env_file"]
+        self.assertTrue(
+            any(item == ".env.example" or (isinstance(item, dict) and item.get("path") == ".env.example") for item in env_files)
+        )
+
+        with open(os.path.join(repo_root, "render.yaml"), "r", encoding="utf-8") as f:
+            render_cfg = yaml.safe_load(f)
+        render_keys = {entry["key"] for entry in render_cfg["services"][0]["envVars"]}
+        for dup in ("CP2PDF_WEB_COMPILE_TIMEOUT_SEC", "CP2PDF_MAX_UPLOAD_MB", "CP2PDF_RETENTION_HOURS"):
+            self.assertNotIn(dup, render_keys)
 
 
 if __name__ == "__main__":

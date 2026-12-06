@@ -54,9 +54,9 @@ def _resolve_selected_files(profile: BuildProfile, selected_files: Optional[List
 def _resolve_mode_timeouts(is_web: bool) -> Tuple[Optional[int], Optional[int], Optional[int]]:
     if is_web:
         return (
-            resolve_timeout(["CP2PDF_WEB_COMPILE_TIMEOUT_SEC", "CP2PDF_COMPILE_TIMEOUT_SEC"], default=180),
-            resolve_timeout(["CP2PDF_WEB_PANDOC_TIMEOUT_SEC"], default=60),
-            resolve_timeout(["CP2PDF_WEB_SVG_TIMEOUT_SEC"], default=30),
+            resolve_timeout(["CP2PDF_WEB_COMPILE_TIMEOUT_SEC", "CP2PDF_COMPILE_TIMEOUT_SEC"], default=None),
+            resolve_timeout(["CP2PDF_WEB_PANDOC_TIMEOUT_SEC"], default=None),
+            resolve_timeout(["CP2PDF_WEB_SVG_TIMEOUT_SEC"], default=None),
         )
     return (
         resolve_timeout(["CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC"], default=None),

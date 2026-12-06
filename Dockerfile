@@ -1,23 +1,12 @@
 FROM python:3.12-slim
 
+# Shared defaults (timeouts, upload/disk caps, retention, DPI, TeX mem) load automatically
+# from .env.example at startup. Only container-specific overrides live here.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     CP2PDF_ENV=production \
     CP2PDF_DATA_DIR=/data/cp2pdf_workspaces \
     CP2PDF_TRUST_PROXY=1 \
-    CP2PDF_WEB_COMPILE_TIMEOUT_SEC=180 \
-    CP2PDF_WEB_PANDOC_TIMEOUT_SEC=60 \
-    CP2PDF_WEB_SVG_TIMEOUT_SEC=30 \
-    CP2PDF_WEB_RENDER_TIMEOUT_SEC=60 \
-    CP2PDF_MAX_BUILDS_PER_MIN=12 \
-    CP2PDF_MAX_ACTIVE_BUILDS_PER_USER=2 \
-    CP2PDF_MAX_DISK_MB=2048 \
-    CP2PDF_RETENTION_HOURS=2 \
-    CP2PDF_JOB_RETENTION_MINUTES=30 \
-    CP2PDF_MAX_JOBS_PER_PROJECT=2 \
-    CP2PDF_CLEANUP_INTERVAL_SEC=120 \
-    CP2PDF_PRERENDER_PAGES=3 \
-    CP2PDF_MD_CACHE_MAX_MB=64 \
     PORT=8000
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -34,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY pyproject.toml README.md run.py ./
+COPY pyproject.toml README.md run.py .env.example ./
 COPY cp2pdf ./cp2pdf
 COPY samples ./samples
 

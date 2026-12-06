@@ -16,7 +16,7 @@ python3 run.py web --host 127.0.0.1 --port 8000 --open
 From the Landing View you can:
 - **Open Demo CP Repo in Studio** — loads the bundled 5-file CP showcase (`Data_Structures`, `Graphs`, `Math`, `Strings` with inline `<svg>`, and `Contest` checklist).
 - **Upload Local Folder** — recursively uploads a folder straight from your browser.
-- **Upload `.zip` Archive** — uploads or drag-and-drops a `.zip` repository (up to 32 MB).
+- **Upload `.zip` Archive** — uploads or drag-and-drops a `.zip` repository (up to 128 MB by default, configurable via `CP2PDF_MAX_UPLOAD_MB`).
 - **Import GitHub Repo** — paste any `https://github.com/owner/repo`, `/tree/<branch>/<subdir>`, or `owner/repo` shorthand.
 - **Start Blank Notebook** — creates an empty starter repository you can edit in-browser.
 

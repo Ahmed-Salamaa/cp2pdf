@@ -2,6 +2,12 @@
 
 All notable changes to **CP2PDF** are documented in this file.
 
+## [2.1.1] - 2026-12-07
+
+### Changed
+- **Unlimited Default Timeouts & Larger Local Capacity**: Defaulted all compile, Pandoc, SVG, page-render, and GitHub import (`CP2PDF_GITHUB_TIMEOUT_SEC`) timeouts to `0` (unlimited) and increased default limits (`CP2PDF_MAX_UPLOAD_MB=128`, `CP2PDF_MAX_DISK_MB=4096`, `CP2PDF_MD_CACHE_MAX_MB=128`, 4x zip extraction safety cap, 2h stale-running job janitor threshold) so large 1,000+ file CP templates build cleanly locally. Added notes in `.env.example`, `README.md`, and `docs/DEPLOYMENT.md` recommending bounded timeout caps for public deployments.
+- **`.env.example` Single Source of Truth**: `cp2pdf/env.py` (`load_dotenv`) now loads `.env.example` automatically as the base defaults file (`os.environ` > `.env` > `.env.example`). Deduplicated `Dockerfile`, `docker-compose.yml`, and `render.yaml`, updated `.dockerignore` to exclude local `.env`, and bundled `.env.example` in PyInstaller standalone binaries.
+
 ## [2.1.0] - 2026-12-06
 
 ### Added

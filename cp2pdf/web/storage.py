@@ -116,7 +116,7 @@ class WorkspaceManager:
         self.max_builds_per_min = cfg.max_builds_per_min
         self.max_active_builds_per_user = cfg.max_active_builds_per_user
         self.max_total_disk_bytes = cfg.max_disk_mb * 1024 * 1024
-        self.render_timeout_sec = resolve_timeout(["CP2PDF_WEB_RENDER_TIMEOUT_SEC"], default=60)
+        self.render_timeout_sec = resolve_timeout(["CP2PDF_WEB_RENDER_TIMEOUT_SEC"], default=None)
         build_threads = cfg.build_threads
 
         self.db = StateDB(os.path.join(self.data_dir, "state.sqlite3"))
@@ -341,7 +341,7 @@ class WorkspaceManager:
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
             members = zf.infolist()
             total_uncompressed = sum(m.file_size for m in members)
-            if total_uncompressed > self.max_upload_bytes * 2:
+            if total_uncompressed > self.max_upload_bytes * 4:
                 raise ValueError("Extracted archive size exceeds safety limit.")
             file_names = [m.filename for m in members if not m.is_dir() and not m.filename.startswith("__MACOSX/")]
             strip_prefix = ""
@@ -500,7 +500,9 @@ class WorkspaceManager:
         os.makedirs(art_pages_dir, exist_ok=True)
         prefix = os.path.join(art_pages_dir, "batch")
         try:
-            tools.render_pages(pdf_path, prefix, self.render_dpi, first=2, last=end_page, timeout=30)
+            tools.render_pages(
+                pdf_path, prefix, self.render_dpi, first=2, last=end_page, timeout=self.render_timeout_sec
+            )
             for fn in os.listdir(art_pages_dir):
                 m = re.fullmatch(r"batch-(\d+)\.png", fn)
                 if m:
@@ -708,6 +710,6 @@ class WorkspaceManager:
     def get_server_stats(self) -> Dict[str, Any]:
         stats: Dict[str, Any] = dict(self.db.get_queue_stats())
         stats["compile_timeout_sec"] = resolve_timeout(
-            ["CP2PDF_WEB_COMPILE_TIMEOUT_SEC", "CP2PDF_COMPILE_TIMEOUT_SEC"], default=180
+            ["CP2PDF_WEB_COMPILE_TIMEOUT_SEC", "CP2PDF_COMPILE_TIMEOUT_SEC"], default=None
         )
         return stats

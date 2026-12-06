@@ -15,6 +15,8 @@ import zipfile
 from dataclasses import dataclass
 from typing import Optional
 
+from cp2pdf.env import resolve_timeout
+
 _OWNER_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _GITHUB_HOSTS = {"github.com", "www.github.com"}
 _ALLOWED_ARCHIVE_HOSTS = {"github.com", "www.github.com", "codeload.github.com"}
@@ -136,7 +138,7 @@ def _safe_extract_github_zip(zip_bytes: bytes, dest_dir: str, subpath: str, max_
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
             members = zf.infolist()
             total_uncompressed = sum(m.file_size for m in members)
-            if total_uncompressed > max_bytes * 2:
+            if total_uncompressed > max_bytes * 4:
                 raise ValueError("Extracted GitHub archive exceeds size safety limit.")
 
             abs_stage = os.path.realpath(stage_dir)
@@ -170,7 +172,7 @@ def _safe_extract_github_zip(zip_bytes: bytes, dest_dir: str, subpath: str, max_
         shutil.copytree(source_root, dest_dir, dirs_exist_ok=True)
 
 
-def _git_clone_fallback(spec: GitHubRepoSpec, dest_dir: str) -> None:
+def _git_clone_fallback(spec: GitHubRepoSpec, dest_dir: str, timeout: Optional[int] = None) -> None:
     if not shutil.which("git"):
         raise RuntimeError("GitHub archive download failed and 'git' is not installed.")
     with tempfile.TemporaryDirectory(prefix="cp2pdf_gh_clone_") as clone_tmp:
@@ -182,7 +184,7 @@ def _git_clone_fallback(spec: GitHubRepoSpec, dest_dir: str) -> None:
 
         env = os.environ.copy()
         env["GIT_TERMINAL_PROMPT"] = "0"
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30, check=False)
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "git clone failed").strip()
             raise ValueError(f"Could not clone {spec.slug}: {err}")
@@ -206,7 +208,7 @@ def _git_clone_fallback(spec: GitHubRepoSpec, dest_dir: str) -> None:
 def fetch_github_repo(
     raw_spec: str,
     dest_dir: str,
-    max_bytes: int = 32 * 1024 * 1024,
+    max_bytes: int = 128 * 1024 * 1024,
     allow_shorthand: bool = True,
     opener: Optional[urllib.request.OpenerDirector] = None,
 ) -> GitHubRepoSpec:
@@ -223,9 +225,11 @@ def fetch_github_repo(
 
     http_opener = opener or urllib.request.build_opener(_GitHubOnlyRedirectHandler)
     req = urllib.request.Request(archive_url, headers={"User-Agent": "CP2PDF/2.0"})
+    gh_timeout = resolve_timeout(["CP2PDF_GITHUB_TIMEOUT_SEC"], default=None)
 
     try:
-        with http_opener.open(req, timeout=25) as resp:
+        resp_cm = http_opener.open(req) if gh_timeout is None else http_opener.open(req, timeout=gh_timeout)
+        with resp_cm as resp:
             buf = io.BytesIO()
             total = 0
             while True:
@@ -242,6 +246,6 @@ def fetch_github_repo(
         raise
     except Exception as exc:
         if opener is None and shutil.which("git"):
-            _git_clone_fallback(spec, dest_dir)
+            _git_clone_fallback(spec, dest_dir, timeout=gh_timeout)
             return spec
         raise ValueError(f"Failed to download GitHub repository '{spec.slug}': {exc}") from exc

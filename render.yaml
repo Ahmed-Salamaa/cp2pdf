@@ -5,27 +5,14 @@ services:
     plan: starter
     healthCheckPath: /api/health
     envVars:
+      # Shared defaults (timeouts, upload cap, retention, TeX mem, etc.) load automatically
+      # from /app/.env.example. Only Render-specific overrides are set here; add bounded
+      # CP2PDF_WEB_*_TIMEOUT_SEC values if exposing this instance to untrusted public users.
       - key: CP2PDF_ENV
         value: production
       - key: CP2PDF_DATA_DIR
         value: /tmp/cp2pdf_workspaces
       - key: CP2PDF_TRUST_PROXY
         value: "1"
-      - key: CP2PDF_WEB_COMPILE_TIMEOUT_SEC
-        value: "180"
       - key: CP2PDF_MAX_DISK_MB
         value: "1024"
-      - key: CP2PDF_RETENTION_HOURS
-        value: "2"
-      - key: CP2PDF_JOB_RETENTION_MINUTES
-        value: "30"
-      - key: CP2PDF_MAX_JOBS_PER_PROJECT
-        value: "2"
-      - key: CP2PDF_CLEANUP_INTERVAL_SEC
-        value: "120"
-      - key: CP2PDF_PRERENDER_PAGES
-        value: "3"
-      - key: CP2PDF_MD_CACHE_MAX_MB
-        value: "64"
-      - key: CP2PDF_MAX_BUILDS_PER_MIN
-        value: "12"

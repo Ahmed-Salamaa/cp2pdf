@@ -67,6 +67,7 @@ def build_pyinstaller_args(
 
     static_src = os.path.join(repo_root, "cp2pdf", "web", "static")
     samples_src = os.path.join(repo_root, "samples", "sample_repo")
+    env_example_src = os.path.join(repo_root, ".env.example")
     entry_script = os.path.join(repo_root, "run.py")
 
     args = [
@@ -85,6 +86,8 @@ def build_pyinstaller_args(
         "--add-data",
         f"{samples_src}{sep}samples/sample_repo",
     ]
+    if os.path.isfile(env_example_src):
+        args.extend(["--add-data", f"{env_example_src}{sep}."])
     if tools_dir:
         # Full release: ship tectonic / pandoc next to the app so no installs are needed.
         args.extend(["--add-data", f"{tools_dir}{sep}bin"])

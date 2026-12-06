@@ -238,7 +238,7 @@ class StateDB:
             return d
 
     def count_active_jobs_for_owner(self, owner_hash: str) -> int:
-        cutoff = time.time() - 300  # ignore zombie jobs older than 5m
+        cutoff = time.time() - 1800  # ignore zombie jobs older than 30m
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM jobs WHERE owner_hash=? AND status IN ('queued','running') AND updated_at > ?",
@@ -247,7 +247,7 @@ class StateDB:
             return int(row["cnt"]) if row else 0
 
     def get_queue_stats(self) -> Dict[str, int]:
-        cutoff = time.time() - 300
+        cutoff = time.time() - 1800
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT status, COUNT(*) AS cnt FROM jobs WHERE status IN ('queued','running') AND updated_at > ? GROUP BY status",
@@ -353,7 +353,7 @@ class StateDB:
                     to_delete.append((jid, jdir))
                     continue
                 if st in ("queued", "running"):
-                    if now - upd > 900.0:
+                    if now - upd > 7200.0:
                         to_delete.append((jid, jdir))
                     continue
                 if job_ttl_sec > 0 and (now - upd) > job_ttl_sec:
