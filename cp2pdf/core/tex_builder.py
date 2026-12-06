@@ -11,6 +11,7 @@ from cp2pdf.config import LANGUAGE_BY_EXT
 from cp2pdf.core import tools
 from cp2pdf.core.profile import BuildProfile, CODE_THEME_PALETTES, ItemOverride, latex_escape
 from cp2pdf.core.unicode_utils import (
+    contains_arabic,
     sanitize_display_for_pdflatex,
     sanitize_tex_for_pdflatex,
     sanitize_text_for_pdflatex,
@@ -131,16 +132,36 @@ def _shift_latex_headings(tex_content: str, shift: int) -> str:
     return re.sub(r'\\(section|subsection|subsubsection|paragraph|subparagraph)\{', _repl, tex_content)
 
 
+def _tex_rel_path(path: str, tex_dir: Optional[str]) -> str:
+    """Return POSIX path relative to ``tex_dir`` when inside it so TeX avoids system temp prefixes."""
+    norm = path.replace("\\", "/")
+    if not tex_dir:
+        return norm
+    try:
+        abs_p = os.path.abspath(path)
+        abs_td = os.path.abspath(tex_dir)
+        if os.path.commonpath([abs_td, abs_p]) == abs_td:
+            return os.path.relpath(abs_p, abs_td).replace("\\", "/")
+    except ValueError:
+        pass
+    return norm
+
+
 def _safe_latex_escape(
     text: str,
     is_pdflatex: bool,
     fallback: str = "item",
     arabic_active: bool = False,
+    arabic_renderer=None,
 ) -> str:
-    if is_pdflatex and text:
-        text = sanitize_display_for_pdflatex(text, fallback_label=fallback)
+    if is_pdflatex:
+        if arabic_renderer is not None and contains_arabic(text):
+            return arabic_renderer.replace_in_plain_latex(text)
+        if text:
+            text = sanitize_display_for_pdflatex(text, fallback_label=fallback)
+        return latex_escape(text)
     escaped = latex_escape(text)
-    if arabic_active and not is_pdflatex and text:
+    if arabic_active and text:
         return wrap_arabic_runs_in_plain_latex(escaped)
     return escaped
 
@@ -150,16 +171,17 @@ def _format_hf_template(
     profile: BuildProfile,
     effective_engine: Optional[str] = None,
     arabic_active: bool = False,
+    arabic_renderer=None,
 ) -> str:
     if not template:
         return ""
     is_pdf = (effective_engine or tools.resolve_effective_engine(profile.project.latex_engine)) == "pdflatex"
     tokens = {
-        "{title}": _safe_latex_escape(profile.cover.cover_title, is_pdf, "title", arabic_active=arabic_active),
-        "{team}": _safe_latex_escape(profile.cover.team_name, is_pdf, "team", arabic_active=arabic_active),
-        "{institution}": _safe_latex_escape(profile.cover.institution, is_pdf, "inst", arabic_active=arabic_active),
-        "{authors}": _safe_latex_escape(profile.cover.authors, is_pdf, "authors", arabic_active=arabic_active),
-        "{date}": r"\today" if profile.cover.cover_date.strip() == r"\today" else _safe_latex_escape(profile.cover.cover_date, is_pdf, "date", arabic_active=arabic_active),
+        "{title}": _safe_latex_escape(profile.cover.cover_title, is_pdf, "title", arabic_active=arabic_active, arabic_renderer=arabic_renderer),
+        "{team}": _safe_latex_escape(profile.cover.team_name, is_pdf, "team", arabic_active=arabic_active, arabic_renderer=arabic_renderer),
+        "{institution}": _safe_latex_escape(profile.cover.institution, is_pdf, "inst", arabic_active=arabic_active, arabic_renderer=arabic_renderer),
+        "{authors}": _safe_latex_escape(profile.cover.authors, is_pdf, "authors", arabic_active=arabic_active, arabic_renderer=arabic_renderer),
+        "{date}": r"\today" if profile.cover.cover_date.strip() == r"\today" else _safe_latex_escape(profile.cover.cover_date, is_pdf, "date", arabic_active=arabic_active, arabic_renderer=arabic_renderer),
         "{section}": r"\leftmark",
         "{page}": r"\thepage",
         "{total_pages}": r"\IfFileExists{lastpage.sty}{\pageref*{LastPage}}{?}",
@@ -170,11 +192,11 @@ def _format_hf_template(
     pos = 0
     for m in token_re.finditer(template):
         if m.start() > pos:
-            parts.append(_safe_latex_escape(template[pos:m.start()], is_pdf, "hf", arabic_active=arabic_active))
+            parts.append(_safe_latex_escape(template[pos:m.start()], is_pdf, "hf", arabic_active=arabic_active, arabic_renderer=arabic_renderer))
         parts.append(tokens[m.group(0)])
         pos = m.end()
     if pos < len(template):
-        parts.append(_safe_latex_escape(template[pos:], is_pdf, "hf", arabic_active=arabic_active))
+        parts.append(_safe_latex_escape(template[pos:], is_pdf, "hf", arabic_active=arabic_active, arabic_renderer=arabic_renderer))
     return "".join(parts)
 
 
@@ -248,7 +270,10 @@ def _build_font_packages(
     if fc == "Computer Modern Sans":
         lines.append(r"\renewcommand{\familydefault}{\sfdefault}")
     elif fc.startswith("Libertinus"):
-        lines.append(r"\IfFileExists{libertinus.sty}{\usepackage{libertinus}}{}")
+        if engine in ("xelatex", "lualatex", "tectonic"):
+            lines.append(r"\IfFileExists{libertinus.sty}{\usepackage[nomath]{libertinus}}{}")
+        else:
+            lines.append(r"\IfFileExists{libertinus.sty}{\usepackage{libertinus}}{}")
         lines.append(r"\IfFileExists{DejaVuSansMono.sty}{\usepackage[scaled=0.85]{DejaVuSansMono}}{}")
     elif fc.startswith("Times"):
         lines.append(r"\IfFileExists{ptmr7t.tfm}{\IfFileExists{mathptmx.sty}{\usepackage{mathptmx}}{}}{}")
@@ -305,15 +330,11 @@ def _build_heading_style_setup(profile: BuildProfile) -> str:
     color_cmd = r"\color{cpheading}"
 
     rule_suffix = r" \hrulefill" if sec.heading_rule_below else ""
-    if style == "Shaded Banner":
-        # Safe colorbox banner for section titles without breaking @startsection
-        sec_fmt = rf"\normalfont{s1}{fmt}{color_cmd}"
-    else:
-        sec_fmt = rf"\normalfont{s1}{fmt}{color_cmd}"
-
-    sub_fmt = rf"\normalfont{s2}{fmt}{color_cmd}"
-    ssub_fmt = rf"\normalfont{s3}{fmt}{color_cmd}"
-    para_fmt = rf"\normalfont\normalsize{fmt}{color_cmd}"
+    # Emit color before format macro so Uppercase Bold never uppercases \color{...}
+    sec_fmt = rf"\normalfont{s1}{color_cmd}{fmt}"
+    sub_fmt = rf"\normalfont{s2}{color_cmd}{fmt}"
+    ssub_fmt = rf"\normalfont{s3}{color_cmd}{fmt}"
+    para_fmt = rf"\normalfont\normalsize{color_cmd}{fmt}"
 
     break_cmd = ""
     if sec.section_break_mode == "column_break":
@@ -362,6 +383,7 @@ def _build_header_footer_setup(
     profile: BuildProfile,
     effective_engine: Optional[str] = None,
     arabic_active: bool = False,
+    arabic_renderer=None,
 ) -> str:
     hf = profile.header_footer
     lines: List[str] = [r"\pagestyle{fancy}", r"\fancyhf{}"]
@@ -369,9 +391,9 @@ def _build_header_footer_setup(
 
     if loc == "Custom Templates":
         if hf.show_header:
-            hl = _format_hf_template(hf.header_left, profile, effective_engine=effective_engine, arabic_active=arabic_active)
-            hc = _format_hf_template(hf.header_center, profile, effective_engine=effective_engine, arabic_active=arabic_active)
-            hr = _format_hf_template(hf.header_right, profile, effective_engine=effective_engine, arabic_active=arabic_active)
+            hl = _format_hf_template(hf.header_left, profile, effective_engine=effective_engine, arabic_active=arabic_active, arabic_renderer=arabic_renderer)
+            hc = _format_hf_template(hf.header_center, profile, effective_engine=effective_engine, arabic_active=arabic_active, arabic_renderer=arabic_renderer)
+            hr = _format_hf_template(hf.header_right, profile, effective_engine=effective_engine, arabic_active=arabic_active, arabic_renderer=arabic_renderer)
             if hl:
                 lines.append(rf"\fancyhead[L]{{\color{{cphf}} {hl}}}")
             if hc:
@@ -379,9 +401,9 @@ def _build_header_footer_setup(
             if hr:
                 lines.append(rf"\fancyhead[R]{{\color{{cphf}} {hr}}}")
         if hf.show_footer:
-            fl = _format_hf_template(hf.footer_left, profile, effective_engine=effective_engine, arabic_active=arabic_active)
-            fc = _format_hf_template(hf.footer_center, profile, effective_engine=effective_engine, arabic_active=arabic_active)
-            fr = _format_hf_template(hf.footer_right, profile, effective_engine=effective_engine, arabic_active=arabic_active)
+            fl = _format_hf_template(hf.footer_left, profile, effective_engine=effective_engine, arabic_active=arabic_active, arabic_renderer=arabic_renderer)
+            fc = _format_hf_template(hf.footer_center, profile, effective_engine=effective_engine, arabic_active=arabic_active, arabic_renderer=arabic_renderer)
+            fr = _format_hf_template(hf.footer_right, profile, effective_engine=effective_engine, arabic_active=arabic_active, arabic_renderer=arabic_renderer)
             if fl:
                 lines.append(rf"\fancyfoot[L]{{\color{{cphf}} {fl}}}")
             if fc:
@@ -393,7 +415,13 @@ def _build_header_footer_setup(
     elif loc == "Header Right (Page X of Y)":
         if hf.show_header:
             is_pdf = (effective_engine or tools.resolve_effective_engine(profile.project.latex_engine)) == "pdflatex"
-            title_esc = _safe_latex_escape(profile.cover.team_name or profile.cover.cover_title, is_pdf, "title", arabic_active=arabic_active)
+            title_esc = _safe_latex_escape(
+                profile.cover.team_name or profile.cover.cover_title,
+                is_pdf,
+                "title",
+                arabic_active=arabic_active,
+                arabic_renderer=arabic_renderer,
+            )
             lines.append(rf"\fancyhead[L]{{\color{{cphf}} \small {title_esc}}}")
             lines.append(r"\fancyhead[R]{\color{cphf} \small Page \thepage{} of \IfFileExists{lastpage.sty}{\pageref*{LastPage}}{?}}")
     else:
@@ -463,6 +491,7 @@ def generate_master_tex(
     safe_mode: bool = True,
     effective_engine: Optional[str] = None,
     arabic_active: bool = False,
+    arabic_renderer=None,
 ) -> None:
     """
     Generate master.tex containing all selected files while preserving directory hierarchy
@@ -554,10 +583,17 @@ def generate_master_tex(
         profile,
         effective_engine=effective_engine,
         arabic_active=arabic_active,
+        arabic_renderer=arabic_renderer,
     )
 
     def _disp(val: str, fallback: str = "item") -> str:
-        return _safe_latex_escape(val, is_pdflatex, fallback=fallback, arabic_active=arabic_active)
+        return _safe_latex_escape(
+            val,
+            is_pdflatex,
+            fallback=fallback,
+            arabic_active=arabic_active,
+            arabic_renderer=arabic_renderer,
+        )
 
     ts1_fallback = ""
     if is_pdflatex:
@@ -609,6 +645,14 @@ def generate_master_tex(
 \IfFileExists{{lastpage.sty}}{{\usepackage{{lastpage}}}}{{}}
 {microtype_line}
 {setspace_line}
+{r'''
+\newsavebox{\cpArSaveBox}
+\DeclareRobustCommand{\cpArImg}[3]{%
+  \texorpdfstring{%
+    \sbox{\cpArSaveBox}{\raisebox{#1}{\includegraphics[width=!,height=#2]{#3}}}%
+    \ifdim\wd\cpArSaveBox>\linewidth\resizebox{\linewidth}{!}{\usebox{\cpArSaveBox}}\else\usebox{\cpArSaveBox}\fi%
+  }{Arabic}%
+}''' if (is_pdflatex and arabic_renderer is not None) else ''}
 
 \setlength{{\parindent}}{{{typo.paragraph_indent}}}
 \setlength{{\parskip}}{{{typo.paragraph_skip}}}
@@ -839,14 +883,16 @@ def generate_master_tex(
                         tex_content = strip_first_latex_heading(tex_content)
 
                     tex_content = _sanitize_pandoc_tables(tex_content, in_multicol=(cols > 1))
-                    if arabic_active and not is_pdflatex:
+                    if is_pdflatex and arabic_renderer is not None:
+                        tex_content = arabic_renderer.replace_in_latex_fragment(tex_content)
+                    elif arabic_active and not is_pdflatex:
                         tex_content = wrap_arabic_runs_for_latex(tex_content)
 
                     # Only rewrite if it's in build_dir (converted md), never overwrite user's source .tex
                     if orig_file != proc_file:
                         with open(proc_file, 'w', encoding='utf-8') as tf:
                             tf.write(tex_content)
-                        tex_to_input = proc_file.replace('\\', '/')
+                        tex_to_input = _tex_rel_path(proc_file, tex_dir)
                         if ov.notes_before.strip():
                             f.write(f"\\par\\noindent{{\\small\\itshape {_disp(ov.notes_before.strip(), 'note')}}}\\par\\smallskip\n")
                         f.write(f"\\input{{{tex_to_input}}}\n")
@@ -857,13 +903,16 @@ def generate_master_tex(
                             f.write(f"\\par\\noindent{{\\small\\itshape {_disp(ov.notes_before.strip(), 'note')}}}\\par\\smallskip\n")
                         safe_raw_tex = sanitize_untrusted_tex(tex_content) if safe_mode else tex_content
                         if is_pdflatex:
-                            safe_raw_tex = sanitize_tex_for_pdflatex(safe_raw_tex)
+                            if arabic_renderer is not None:
+                                safe_raw_tex = arabic_renderer.replace_in_latex_fragment(safe_raw_tex)
+                            else:
+                                safe_raw_tex = sanitize_tex_for_pdflatex(safe_raw_tex)
                         elif arabic_active:
                             safe_raw_tex = wrap_arabic_runs_for_latex(safe_raw_tex)
                         f.write(safe_raw_tex + "\n")
 
                 elif proc_lower.endswith('.pdf'):
-                    pdf_tex_path = proc_file.replace('\\', '/')
+                    pdf_tex_path = _tex_rel_path(proc_file, tex_dir)
                     if cols > 1:
                         f.write(f"\\end{{{multicol_env}}}\n")
                     if skip_heading:
@@ -898,7 +947,7 @@ def generate_master_tex(
                     else:
                         box_title = rf"\textbf{{{header_left}}}"
 
-                    proc_tex_path = proc_file.replace('\\', '/')
+                    proc_tex_path = _tex_rel_path(proc_file, tex_dir)
                     lang_opt = f"language={lang}" if lang else "language={}"
                     raw_lines = int(m_info.get("raw_lines") or 0)
 

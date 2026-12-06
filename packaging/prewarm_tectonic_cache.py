@@ -139,6 +139,21 @@ def prewarm(tools_dir: str, output_archive: str) -> None:
             else:
                 print(f"  Variant OK: {spec['font_family']} / {spec['heading_style']}")
 
+        sample_repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "samples", "sample_repo"))
+        for sample_preset in ("default", "icpc_world_finals"):
+            sprof = get_preset_profile(sample_preset)
+            sprof.project.target_dir = sample_repo
+            sprof.project.output_dir = os.path.join(tmp, f"out_sample_{sample_preset}")
+            sprof.project.latex_engine = "tectonic"
+            sprof.typography.arabic_support = "auto"
+            sres = run_build_pipeline(sprof)
+            if not sres.success:
+                raise RuntimeError(f"Prewarm failed on sample_repo ({sample_preset}): {sres.errors}\n{sres.log_text}")
+            print(f"  Sample OK: {sample_preset} ({sres.total_pages} pages)")
+
+        cached_files = sum(len(fs) for _, _, fs in os.walk(cache_dir))
+        print(f"Tectonic cache contents ({cached_files} files): {sorted(os.listdir(cache_dir))}")
+
         _archive_cache_dir(cache_dir, output_archive)
         size_mb = os.path.getsize(output_archive) / (1024 * 1024)
         print(f"Created Tectonic offline cache archive: {output_archive} ({size_mb:.2f} MiB)")
@@ -149,7 +164,6 @@ def prewarm(tools_dir: str, output_archive: str) -> None:
         os.environ["TECTONIC_CACHE_DIR"] = verify_cache
         os.environ["CP2PDF_TECTONIC_OFFLINE"] = "1"
 
-        sample_repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "samples", "sample_repo"))
         for label, tgt, ar_mode in (
             ("sample_repo", sample_repo, "auto"),
             ("arabic_repo", repo_dir, "on"),
@@ -161,7 +175,7 @@ def prewarm(tools_dir: str, output_archive: str) -> None:
             vprof.typography.arabic_support = ar_mode
             vres = run_build_pipeline(vprof)
             if not vres.success:
-                raise RuntimeError(f"Strict offline verification failed for {label}: {vres.errors}")
+                raise RuntimeError(f"Strict offline verification failed for {label}: {vres.errors}\n{vres.log_text}")
             print(f"  Strict offline verify OK ({label}): {vres.total_pages} pages")
 
 

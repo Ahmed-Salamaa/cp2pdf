@@ -49,6 +49,17 @@ def count_pdf_pages(pdf_path: str) -> int:
             pass
 
     try:
+        import pypdfium2 as pdfium  # type: ignore
+
+        doc = pdfium.PdfDocument(pdf_path)
+        try:
+            return len(doc)
+        finally:
+            doc.close()
+    except Exception:
+        pass
+
+    try:
         with open(pdf_path, "rb") as f:
             raw = f.read()
         counts = [int(x) for x in re.findall(rb'/Type\s*/Pages\b[^>]*?/Count\s+(\d+)', raw)]
@@ -307,12 +318,24 @@ def _compile_with_tectonic(
             errors=errors,
             stdout_tail="\n".join(output.splitlines()[-35:]),
         )
+    if not errors:
+        diag_lines = [
+            ln.strip()
+            for ln in output.splitlines()
+            if ln.strip() and ("error:" in ln.lower() or "caused by:" in ln.lower())
+        ]
+        if not diag_lines:
+            diag_lines = [ln.strip() for ln in output.splitlines() if ln.strip()][-10:]
+        if diag_lines:
+            errors = diag_lines
+        else:
+            errors = ["Tectonic failed. If this is the first run, check your internet connection."]
     return CompileOutcome(
         success=False,
         pdf_path=None,
         log_path=log_path if os.path.exists(log_path) else None,
         passes_run=1,
-        errors=errors or ["Tectonic failed. If this is the first run, check your internet connection."],
+        errors=errors,
         stdout_tail="\n".join(output.splitlines()[-45:]),
         diagnostic_summary=diag_summary,
     )

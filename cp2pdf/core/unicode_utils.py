@@ -208,14 +208,14 @@ def sanitize_display_for_pdflatex(text: str, fallback_label: str = "item") -> st
 
 
 def make_ascii_filename(filename: str, unique_seed: str) -> str:
-    """Produce a pure-ASCII filename '<hash6>_<safe_stem><safe_ext>' for build_dir staging."""
+    """Produce a pure-ASCII filename '<hash6>-<safe_stem><safe_ext>' without underscores for TeX staging."""
     stem, ext = os.path.splitext(filename)
     digest = hashlib.md5(unique_seed.encode("utf-8", errors="replace")).hexdigest()[:6]
-    safe_stem = "".join(c if (c.isascii() and (c.isalnum() or c in "-_")) else "_" for c in stem).strip("_")
+    safe_stem = "".join(c if (c.isascii() and (c.isalnum() or c == "-")) else "-" for c in stem).strip("-")
     if not safe_stem:
         safe_stem = "file"
     safe_ext = "".join(c for c in ext if c.isascii() and (c.isalnum() or c == "."))
-    return f"{digest}_{safe_stem[:48]}{safe_ext}"
+    return f"{digest}-{safe_stem[:48]}{safe_ext}"
 
 
 def sanitize_tex_for_pdflatex(tex_src: str) -> str:

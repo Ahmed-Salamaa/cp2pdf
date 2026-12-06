@@ -99,6 +99,9 @@ def preprocess_code_file(
     code_cfg: CodeConfig,
     ascii_safe: bool = False,
     arabic_escape: bool = False,
+    arabic_renderer=None,
+    comment_color_hex: str = "",
+    text_color_hex: str = "",
 ) -> Tuple[str, dict]:
     """
     Create a build-dir copy if stripping options are active, and compute line count + KACTL hash.
@@ -136,7 +139,14 @@ def preprocess_code_file(
     line_count = len(lines) if text.strip() else 0
 
     if ascii_safe and (not text.isascii() or not src_path.isascii()):
-        text = sanitize_text_for_pdflatex(text, for_listings=True)
+        if arabic_renderer is not None and contains_arabic(text):
+            text = arabic_renderer.replace_in_listings(
+                text,
+                comment_color_hex=comment_color_hex,
+                text_color_hex=text_color_hex,
+            )
+        else:
+            text = sanitize_text_for_pdflatex(text, for_listings=True)
         modified = True
     else:
         if arabic_escape and contains_arabic(text):
