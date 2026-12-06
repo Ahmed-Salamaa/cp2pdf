@@ -112,15 +112,29 @@ jobs:
             python packaging/build_binary.py --name ${{ matrix.artifact_name }}
           fi
 
-      - name: Test real PDF build (full build only)
+      - name: Test Real PDF Build (full build only)
         if: matrix.full
         shell: bash
         run: |
-          # Real end-to-end build using the tools shipped inside the binary.
-          BIN=$(ls dist/${{ matrix.artifact_name }}*)
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            BIN="dist/${{ matrix.artifact_name }}.exe"
+          else
+            BIN="dist/${{ matrix.artifact_name }}"
+          fi
           "$BIN" build samples/sample_repo -o out --format pdf
-          ls -la out
-          test -n "$(ls out/*.pdf)"
+          test -s out/CP_Template.pdf
+          ls -lh out/CP_Template.pdf
+
+      - name: Package macOS Binary as Executable Zip
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cd dist
+          chmod +x "${{ matrix.artifact_name }}"
+          zip -y -q "${{ matrix.artifact_name }}.zip" "${{ matrix.artifact_name }}"
+          rm -f "${{ matrix.artifact_name }}" "${{ matrix.artifact_name }}.sha256"
+          shasum -a 256 "${{ matrix.artifact_name }}.zip" > "${{ matrix.artifact_name }}.zip.sha256"
+          ls -lh "${{ matrix.artifact_name }}.zip"
 
       - name: Upload Binary Artifact
         uses: actions/upload-artifact@v4
@@ -170,13 +184,26 @@ jobs:
       - name: Generate Combined SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          ls -la
           cat *.sha256 > SHA256SUMS.txt
+          rm -f *.sha256
+          ls -lh
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ### Quick Start (Plug & Play)
+
+            Pick **`-full`** if you do not have TeX Live / Pandoc installed (nothing else to install; downloads LaTeX packages on first PDF build).
+            Double-clicking any executable opens the **Desktop Studio GUI** directly; run from a terminal with `tui`, `web`, or `build` for other modes.
+
+            | Platform | Recommended Download | How to Run |
+            |---|---|---|
+            | **Windows** | `cp2pdf-windows-x86_64-full.exe` | Double-click `.exe` |
+            | **macOS (Apple Silicon)** | `cp2pdf-macos-arm64-full.zip` | Unzip and run `cp2pdf-macos-arm64-full` |
+            | **Linux (x86_64)** | `cp2pdf-linux-x86_64-full` | `chmod +x cp2pdf-linux-x86_64-full && ./cp2pdf-linux-x86_64-full` |
+            | **Arch Linux** | `cp2pdf-*-any.pkg.tar.zst` | `sudo pacman -U cp2pdf-*.pkg.tar.zst` |
           files: |
             release-assets/cp2pdf-*
-          # release-assets/SHA256SUMS.txt
+            release-assets/SHA256SUMS.txt

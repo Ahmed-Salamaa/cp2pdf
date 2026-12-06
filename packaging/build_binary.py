@@ -32,7 +32,7 @@ HIDDEN_IMPORTS = [
 
 # Python fallbacks bundled only in the full release (page previews and SVG conversion).
 FULL_HIDDEN_IMPORTS = ["pypdfium2", "PIL", "svglib.svglib", "reportlab.graphics.renderPDF"]
-FULL_COLLECT_ALL = ["pypdfium2", "pypdfium2_raw", "svglib", "reportlab"]
+FULL_COLLECT_ALL = ["pypdfium2", "pypdfium2_raw", "svglib", "reportlab", "lxml", "cssselect2", "tinycss2"]
 
 
 def normalize_platform_tag(sys_name: Optional[str] = None, machine: Optional[str] = None) -> str:

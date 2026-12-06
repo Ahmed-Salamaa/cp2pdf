@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from cp2pdf.core.pipeline import _resolve_mode_timeouts
 from cp2pdf.core.tex_builder import sanitize_untrusted_tex
-from cp2pdf.env import load_dotenv, resolve_timeout
+from cp2pdf.env import load_dotenv, load_settings, resolve_timeout
 from cp2pdf.web.app import create_app
 from tests.test_web import _call_wsgi
 
@@ -276,6 +276,31 @@ class TestMultiUserWeb(unittest.TestCase):
                     self.assertIn(td, job["compile_log"])
                 finally:
                     app.manager.close()
+
+    def test_centralized_load_settings_overrides(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CP2PDF_ENV": "production",
+                "CP2PDF_DEFAULT_UI": "gui",
+                "CP2PDF_HOST": "0.0.0.0",
+                "CP2PDF_PORT": "9090",
+                "CP2PDF_MD_CACHE_MAX_MB": "128",
+                "CP2PDF_RENDER_DPI": "150",
+                "CP2PDF_TEX_EXTRA_MEM": "25000000",
+                "CP2PDF_RETENTION_MINUTES": "45",
+            },
+            clear=False,
+        ):
+            cfg = load_settings()
+            self.assertEqual(cfg.app_env, "production")
+            self.assertEqual(cfg.default_ui, "gui")
+            self.assertEqual(cfg.host, "0.0.0.0")
+            self.assertEqual(cfg.port, 9090)
+            self.assertEqual(cfg.md_cache_max_mb, 128)
+            self.assertEqual(cfg.render_dpi, 150)
+            self.assertEqual(cfg.tex_extra_mem, 25000000)
+            self.assertEqual(cfg.retention_seconds, 45 * 60.0)
 
 
 if __name__ == "__main__":

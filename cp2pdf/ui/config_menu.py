@@ -11,6 +11,7 @@ import tempfile
 from typing import Any, Dict, List, Optional
 
 from cp2pdf.core.github_fetcher import fetch_github_repo
+from cp2pdf import __version__
 from cp2pdf.core import tools
 from cp2pdf.core.profile import BUILTIN_PRESETS, BuildProfile, PROFILE_SCHEMA, get_preset_profile
 
@@ -297,7 +298,7 @@ def run_config_menu(initial_profile: Optional[BuildProfile] = None) -> Optional[
             cursor_idx = max(0, min(cursor_idx, len(fields) - 1))
 
             attr_header = (curses.color_pair(1) | curses.A_BOLD) if has_color else curses.A_BOLD
-            title_bar = f" CP2PDF v2.0 Studio | Tab {tab_idx + 1}/{len(PROFILE_SCHEMA)}: {cat['title']} "
+            title_bar = f" CP2PDF v{__version__} Studio | Tab {tab_idx + 1}/{len(PROFILE_SCHEMA)}: {cat['title']} "
             _safe_addstr(stdscr, 0, 0, title_bar.ljust(width)[:width], attr_header)
 
             tab_x = 0

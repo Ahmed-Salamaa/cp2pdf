@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/ci.yml/badge.svg)](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/ci.yml)
 [![Release Binaries](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/release-binaries.yml/badge.svg)](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/release-binaries.yml)
+[![Real-Repo E2E Matrix](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/real-repos-e2e.yml/badge.svg)](https://github.com/Ahmed-Salamaa/cp2pdf/actions/workflows/real-repos-e2e.yml)
 
 > **Online Web Studio:** https://cp2pdf.com *(coming soon — run locally with `cp2pdf web` or Docker in the meantime)*
 > **GitHub:** https://github.com/Ahmed-Salamaa/cp2pdf
@@ -30,12 +31,12 @@ Download from the [Releases](https://github.com/Ahmed-Salamaa/cp2pdf/releases) p
 
 | File | What it is | Size |
 |---|---|---|
-| `cp2pdf-<system>-full` | Everything included (Tectonic, Pandoc, Python fallbacks). Nothing else to install. | about 200 MB |
-| `cp2pdf-<system>` | Smaller. Uses TeX Live, Pandoc, librsvg and Poppler from your system `PATH`. | about 80 MB |
+| `cp2pdf-<system>-full` | Everything included (Tectonic, Pandoc, Python fallbacks). Nothing else to install. | ~200 MB |
+| `cp2pdf-<system>` | Smaller. Uses TeX Live, Pandoc, librsvg and Poppler from your system `PATH`. | ~80 MB |
 
-Pick **full** if you are not sure. It needs internet the first time you build a PDF so Tectonic can download the LaTeX packages it uses; after that it works offline.
+Pick **`-full`** if you are not sure. It needs internet the first time you build a PDF so Tectonic can download the LaTeX packages it uses; after that it works offline.
 
-Both versions include the desktop app. Run with no arguments for the terminal UI, or add `gui` for the desktop app (for example `./cp2pdf-linux-x86_64-full gui`).
+**Plug & play:** Double-clicking a prebuilt executable opens the **Desktop Studio GUI** directly (on macOS, unzip `cp2pdf-macos-arm64-full.zip` first). From a terminal you can also pass `tui`, `web`, or `build` (for example `./cp2pdf-linux-x86_64-full web --open`).
 
 ### Arch Linux
 
@@ -90,9 +91,11 @@ cp2pdf build samples/sample_repo -o ./out --preset icpc_world_finals
 
 Run `cp2pdf build --help` for all options (`--engine`, `--columns`, `--font-size`, `--orientation`, `--split`, `--title`, `--team`, `--hashes`, and more).
 
-## Settings
+## Settings & `.env`
 
 Everything about the document is controlled by a profile across 9 categories (Project, Cover, TOC, Page & Grid, Typography, Sections, Header/Footer, Code & Hash, Content & Hooks). Start from a preset (`default`, `icpc_world_finals`, `classic_kactl`, `study_handbook`, `print_ink_saver`), or save and reload your own JSON file with `--profile`.
+
+Server and runtime behavior (`CP2PDF_ENV=development|production`, `CP2PDF_DEFAULT_UI`, quotas, automatic cleanup TTLs, and TeX memory limits) is configured in one place via `.env` — copy [.env.example](.env.example) to `.env` to customize.
 
 ## Web app and hosting
 

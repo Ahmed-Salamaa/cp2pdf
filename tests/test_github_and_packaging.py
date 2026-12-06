@@ -167,6 +167,18 @@ class TestGitHubAndPackaging(unittest.TestCase):
         )
         self.assertIn("release", rel["jobs"])
 
+        e2e_path = os.path.join(repo_root, ".github", "workflows", "real-repos-e2e.yml")
+        with open(e2e_path, "r", encoding="utf-8") as f:
+            e2e = yaml.safe_load(f)
+        self.assertIn("e2e-real-repos", e2e["jobs"])
+        self.assertEqual(
+            {m["target"] for m in e2e["jobs"]["e2e-real-repos"]["strategy"]["matrix"]["include"]},
+            {"salamaa", "faraj"},
+        )
+
+        for dep in ("pypdfium2", "svglib", "reportlab", "lxml"):
+            self.assertIn(dep, _BUILD_MOD.FULL_COLLECT_ALL)
+
 
 if __name__ == "__main__":
     unittest.main()

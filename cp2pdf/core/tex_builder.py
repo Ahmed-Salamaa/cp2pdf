@@ -7,6 +7,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from cp2pdf.config import LANGUAGE_BY_EXT
+from cp2pdf.core import tools
 from cp2pdf.core.profile import BuildProfile, CODE_THEME_PALETTES, ItemOverride, latex_escape
 from cp2pdf.core.unicode_utils import (
     sanitize_display_for_pdflatex,
@@ -136,7 +137,7 @@ def _safe_latex_escape(text: str, is_pdflatex: bool, fallback: str = "item") -> 
 def _format_hf_template(template: str, profile: BuildProfile) -> str:
     if not template:
         return ""
-    is_pdf = profile.project.latex_engine == "pdflatex"
+    is_pdf = tools.resolve_effective_engine(profile.project.latex_engine) == "pdflatex"
     tokens = {
         "{title}": _safe_latex_escape(profile.cover.cover_title, is_pdf, "title"),
         "{team}": _safe_latex_escape(profile.cover.team_name, is_pdf, "team"),
@@ -163,10 +164,10 @@ def _format_hf_template(template: str, profile: BuildProfile) -> str:
 
 def _build_font_packages(profile: BuildProfile) -> str:
     typo = profile.typography
-    engine = profile.project.latex_engine
+    engine = tools.resolve_effective_engine(profile.project.latex_engine)
     lines: List[str] = []
 
-    if engine in ("xelatex", "lualatex"):
+    if engine in ("xelatex", "lualatex", "tectonic"):
         lines.append(r"\IfFileExists{fontspec.sty}{\usepackage{fontspec}}{}")
         if typo.custom_main_font.strip():
             lines.append(rf"\setmainfont{{{typo.custom_main_font.strip()}}}")
@@ -322,7 +323,8 @@ def _build_header_footer_setup(profile: BuildProfile) -> str:
         pass
     elif loc == "Header Right (Page X of Y)":
         if hf.show_header:
-            title_esc = _safe_latex_escape(profile.cover.team_name or profile.cover.cover_title, profile.project.latex_engine == "pdflatex", "title")
+            is_pdf = tools.resolve_effective_engine(profile.project.latex_engine) == "pdflatex"
+            title_esc = _safe_latex_escape(profile.cover.team_name or profile.cover.cover_title, is_pdf, "title")
             lines.append(rf"\fancyhead[L]{{\color{{cphf}} \small {title_esc}}}")
             lines.append(r"\fancyhead[R]{\color{cphf} \small Page \thepage{} of \IfFileExists{lastpage.sty}{\pageref*{LastPage}}{?}}")
     else:
@@ -470,7 +472,8 @@ def generate_master_tex(
     heading_setup = _build_heading_style_setup(profile)
     hf_setup = _build_header_footer_setup(profile)
 
-    is_pdflatex = profile.project.latex_engine == "pdflatex"
+    effective_engine = tools.resolve_effective_engine(profile.project.latex_engine)
+    is_pdflatex = effective_engine == "pdflatex"
 
     def _disp(val: str, fallback: str = "item") -> str:
         if is_pdflatex and val:
@@ -772,7 +775,7 @@ def generate_master_tex(
                         if ov.notes_before.strip():
                             f.write(f"\\par\\noindent{{\\small\\itshape {latex_escape(ov.notes_before.strip())}}}\\par\\smallskip\n")
                         safe_raw_tex = sanitize_untrusted_tex(tex_content) if safe_mode else tex_content
-                        if profile.project.latex_engine == "pdflatex":
+                        if is_pdflatex:
                             safe_raw_tex = sanitize_tex_for_pdflatex(safe_raw_tex)
                         f.write(safe_raw_tex + "\n")
 
