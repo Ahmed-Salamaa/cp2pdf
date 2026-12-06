@@ -43,9 +43,11 @@ class _FakeOpener:
     def __init__(self, zip_bytes: bytes):
         self.zip_bytes = zip_bytes
         self.last_url = None
+        self.last_timeout = "UNSET"
 
-    def open(self, req, timeout=25):
+    def open(self, req, timeout="UNSET"):
         self.last_url = req.full_url
+        self.last_timeout = timeout
         return _FakeResponse(self.zip_bytes)
 
 
@@ -91,12 +93,19 @@ class TestGitHubAndPackaging(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(full_dest, "Math", "gcd.cpp")))
             self.assertTrue(os.path.exists(os.path.join(full_dest, "Strings", "z.md")))
 
-            sub_dest = os.path.join(tmp, "sub")
-            spec_sub = fetch_github_repo("https://github.com/alice/kactl/tree/main/Math", sub_dest, opener=opener)
-            self.assertEqual(spec_sub.ref, "main")
-            self.assertEqual(opener.last_url, "https://codeload.github.com/alice/kactl/zip/main")
-            self.assertTrue(os.path.exists(os.path.join(sub_dest, "gcd.cpp")))
-            self.assertFalse(os.path.exists(os.path.join(sub_dest, "Strings")))
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("CP2PDF_GITHUB_TIMEOUT_SEC", None)
+                sub_dest = os.path.join(tmp, "sub")
+                spec_sub = fetch_github_repo("https://github.com/alice/kactl/tree/main/Math", sub_dest, opener=opener)
+                self.assertEqual(spec_sub.ref, "main")
+                self.assertEqual(opener.last_url, "https://codeload.github.com/alice/kactl/zip/main")
+                self.assertEqual(opener.last_timeout, "UNSET")
+                self.assertTrue(os.path.exists(os.path.join(sub_dest, "gcd.cpp")))
+                self.assertFalse(os.path.exists(os.path.join(sub_dest, "Strings")))
+
+            with mock.patch.dict(os.environ, {"CP2PDF_GITHUB_TIMEOUT_SEC": "75"}, clear=False):
+                fetch_github_repo("https://github.com/alice/kactl", os.path.join(tmp, "bounded"), opener=opener)
+                self.assertEqual(opener.last_timeout, 75)
 
             with self.assertRaises(ValueError):
                 fetch_github_repo("https://github.com/alice/kactl", os.path.join(tmp, "too_big"), max_bytes=10, opener=opener)
@@ -140,10 +149,12 @@ class TestGitHubAndPackaging(unittest.TestCase):
 
         win_args = build_pyinstaller_args(repo_root, "cp2pdf-windows-x86_64", target_os="Windows")
         self.assertTrue(any(";" in a for a in win_args if "web/static" in a))
+        self.assertTrue(any(".env.example" in a for a in win_args))
         self.assertIn("unicurses", win_args)
 
         lin_args = build_pyinstaller_args(repo_root, "cp2pdf-linux-x86_64", target_os="Linux")
         self.assertTrue(any(":" in a for a in lin_args if "web/static" in a))
+        self.assertTrue(any(".env.example" in a for a in lin_args))
         self.assertIn("cp2pdf.web.wsgi", lin_args)
 
         ci_path = os.path.join(repo_root, ".github", "workflows", "ci.yml")

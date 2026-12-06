@@ -1,6 +1,6 @@
 pkgbase = cp2pdf-git
 	pkgdesc = Competitive Programming Team Reference Document Studio (CLI, TUI, PyQt5 GUI, and Web App)
-	pkgver = 2.1.0.r0.g0000000
+	pkgver = 2.1.1.r0.g0000000
 	pkgrel = 1
 	url = https://github.com/Ahmed-Salamaa/cp2pdf
 	arch = any

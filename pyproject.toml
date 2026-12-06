@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cp2pdf"
-version = "2.1.0"
+version = "2.1.1"
 description = "Competitive Programming Team Reference Document Studio (CLI, TUI, Desktop GUI, and Web App)."
 readme = "README.md"
 requires-python = ">=3.8"

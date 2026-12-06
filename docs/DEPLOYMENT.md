@@ -6,7 +6,7 @@ CP2PDF v2.1 ships as a WSGI web application (`cp2pdf.web.wsgi:app`) backed by **
 
 ## 1. Environment Variables & `.env`
 
-CP2PDF automatically loads a `.env` file from your working directory (or `CP2PDF_ENV_FILE`). Copy [.env.example](../.env.example) to `.env` to configure limits:
+[.env.example](../.env.example) is the single source of truth for shared runtime defaults across local runs, Docker, Docker Compose, Render, and standalone binaries, loaded automatically with precedence `os.environ` > `.env` > `.env.example` (or via `CP2PDF_ENV_FILE`). Edit [.env.example](../.env.example) to change defaults everywhere at once, or copy it to `.env` for environment-specific overrides:
 
 | Variable | Default | Description |
 |---|---|---|
@@ -14,28 +14,31 @@ CP2PDF automatically loads a `.env` file from your working directory (or `CP2PDF
 | `CP2PDF_DEFAULT_UI` | `auto` | Default UI on zero-arg launch (`auto`, `gui`, `tui`, `web`) |
 | `CP2PDF_HOST` | `127.0.0.1` | Default web server bind host (`cp2pdf web`) |
 | `CP2PDF_PORT` | `8000` | Default web server bind port (also honors `PORT`) |
-| `CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC` | `0` (open) | Local CLI/TUI/GUI LaTeX timeout (`0` = unlimited / no timeout) |
-| `CP2PDF_LOCAL_TOOL_TIMEOUT_SEC` | `0` (open) | Local CLI/TUI/GUI `pandoc`/`rsvg-convert` timeout (`0` = unlimited) |
-| `CP2PDF_WEB_COMPILE_TIMEOUT_SEC` | `180` | Bounded per-pass LaTeX timeout on Web (seconds) |
-| `CP2PDF_WEB_PANDOC_TIMEOUT_SEC` | `60` | Bounded `pandoc` timeout on Web (seconds) |
-| `CP2PDF_WEB_SVG_TIMEOUT_SEC` | `30` | Bounded `rsvg-convert` timeout on Web (seconds) |
-| `CP2PDF_WEB_RENDER_TIMEOUT_SEC` | `60` | Bounded `pdftoppm` page preview timeout on Web (seconds) |
+| `CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC` | `0` (unlimited) | Local CLI/TUI/GUI LaTeX timeout (`0` = no limit; set positive seconds to cap) |
+| `CP2PDF_LOCAL_TOOL_TIMEOUT_SEC` | `0` (unlimited) | Local CLI/TUI/GUI `pandoc`/`rsvg-convert` timeout (`0` = no limit) |
+| `CP2PDF_WEB_COMPILE_TIMEOUT_SEC` | `0` (unlimited) | Per-pass LaTeX timeout on Web (`0` = no limit) |
+| `CP2PDF_WEB_PANDOC_TIMEOUT_SEC` | `0` (unlimited) | `pandoc` Markdown conversion timeout on Web (`0` = no limit) |
+| `CP2PDF_WEB_SVG_TIMEOUT_SEC` | `0` (unlimited) | `rsvg-convert` timeout on Web (`0` = no limit) |
+| `CP2PDF_WEB_RENDER_TIMEOUT_SEC` | `0` (unlimited) | Page PNG preview renderer timeout on Web (`0` = no limit) |
+| `CP2PDF_GITHUB_TIMEOUT_SEC` | `0` (unlimited) | GitHub archive download / `git clone` timeout (`0` = no limit) |
 | `CP2PDF_DATA_DIR` | `/tmp/cp2pdf_web_data` | Persistent storage for `state.sqlite3`, workspaces, and jobs |
 | `CP2PDF_TRUST_PROXY` | `0` | Set to `1` behind Nginx/Render/Cloudflare to trust `X-Forwarded-For` and `X-Forwarded-Proto` |
-| `CP2PDF_MAX_UPLOAD_MB` | `32` | Max `.zip`, folder upload, or GitHub archive size in MB |
+| `CP2PDF_MAX_UPLOAD_MB` | `128` | Max `.zip`, folder upload, or GitHub archive size in MB |
 | `CP2PDF_MAX_BUILDS_PER_MIN` | `12` | Sliding-window compile limit per user session/IP (`429 Retry-After`) |
 | `CP2PDF_MAX_ACTIVE_BUILDS_PER_USER` | `2` | Max concurrent queued/running builds per user |
 | `CP2PDF_MAX_PROJECTS_PER_USER` | `20` | Max stored workspaces per user session |
-| `CP2PDF_MAX_DISK_MB` | `2048` | Global workspace disk cap (oldest workspaces are LRU-evicted) |
+| `CP2PDF_MAX_DISK_MB` | `4096` | Global workspace disk cap (oldest workspaces are LRU-evicted) |
 | `CP2PDF_RETENTION_HOURS` | `2` | Uploaded workspace file TTL before automatic self-cleanup (or use `CP2PDF_RETENTION_MINUTES`) |
 | `CP2PDF_JOB_RETENTION_MINUTES` | `30` | Completed/failed job artifact TTL before automatic cleanup |
 | `CP2PDF_MAX_JOBS_PER_PROJECT` | `2` | Max retained job artifacts per workspace (older builds are pruned immediately) |
 | `CP2PDF_CLEANUP_INTERVAL_SEC` | `120` | Background janitor interval for automatic self-cleaning |
-| `CP2PDF_MD_CACHE_MAX_MB` | `64` | Max disk size in MB for the Pandoc/SVG fragment cache |
+| `CP2PDF_MD_CACHE_MAX_MB` | `128` | Max disk size in MB for the Pandoc/SVG fragment cache |
 | `CP2PDF_PRERENDER_PAGES` | `3` | Pages pre-rendered to PNG after build (remaining pages render on demand) |
 | `CP2PDF_RENDER_DPI` | `125` | PNG preview resolution in DPI |
 | `CP2PDF_BUILD_THREADS` | `2` | Worker thread pool size per Gunicorn worker |
 | `CP2PDF_TEX_EXTRA_MEM` | `20000000` | Extra TeX memory words (`extra_mem_bot` / `extra_mem_top`) for large 1,000+ file repos |
+
+> **Note (Public Hosting):** Timeouts default to `0` (unlimited) and upload/disk limits are sized generously so huge templates (1,000+ files) finish cleanly when running locally or for a trusted team. If you expose Web Studio publicly to untrusted users, set bounded limits in `.env` (for example `CP2PDF_WEB_COMPILE_TIMEOUT_SEC=300`, `CP2PDF_WEB_PANDOC_TIMEOUT_SEC=90`, `CP2PDF_WEB_SVG_TIMEOUT_SEC=45`, `CP2PDF_WEB_RENDER_TIMEOUT_SEC=90`, `CP2PDF_GITHUB_TIMEOUT_SEC=60`).
 
 ---
 
@@ -96,7 +99,7 @@ Nginx reverse-proxy site (`/etc/nginx/sites-available/cp2pdf`):
 server {
     listen 80;
     server_name your-domain.example.com;
-    client_max_body_size 35M;
+    client_max_body_size 130M;
 
     location / {
         proxy_pass http://127.0.0.1:8000;

@@ -10,3 +10,5 @@ dist
 CP_Template*.pdf
 CP_Template*.tex
 CP_Template*_Failed.log
+.env
+!.env.example

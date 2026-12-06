@@ -95,7 +95,7 @@ Run `cp2pdf build --help` for all options (`--engine`, `--columns`, `--font-size
 
 Everything about the document is controlled by a profile across 9 categories (Project, Cover, TOC, Page & Grid, Typography, Sections, Header/Footer, Code & Hash, Content & Hooks). Start from a preset (`default`, `icpc_world_finals`, `classic_kactl`, `study_handbook`, `print_ink_saver`), or save and reload your own JSON file with `--profile`.
 
-Server and runtime behavior (`CP2PDF_ENV=development|production`, `CP2PDF_DEFAULT_UI`, quotas, automatic cleanup TTLs, and TeX memory limits) is configured in one place via `.env` — copy [.env.example](.env.example) to `.env` to customize.
+Server and runtime behavior (`CP2PDF_ENV=development|production`, `CP2PDF_DEFAULT_UI`, quotas, automatic cleanup TTLs, and TeX memory limits) is configured in one place via [.env.example](.env.example). Local runs, Docker, Docker Compose, Render, and standalone binaries all load [.env.example](.env.example) automatically with precedence `os.environ` > `.env` > `.env.example`, so copy it to `.env` for local overrides or edit [.env.example](.env.example) once to update every deployment. Compile/tool timeouts default to `0` (unlimited) and upload/disk caps default to 128 MB / 4 GB so large 1,000+ file templates build cleanly locally; if hosting publicly, add bounded timeouts in `.env` (see [Deployment](docs/DEPLOYMENT.md)).
 
 ## Web app and hosting
 
