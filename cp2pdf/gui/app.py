@@ -11,6 +11,7 @@ from typing import Any, List, Optional
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from cp2pdf import __version__
 from cp2pdf.core.github_fetcher import fetch_github_repo, is_github_url
 from cp2pdf.core.pipeline import BuildResult, generate_preview_tex_string
 from cp2pdf.core.profile import BUILTIN_PRESETS, BuildProfile, PROFILE_SCHEMA, get_preset_profile
@@ -47,12 +48,16 @@ class CP2PDFStudioWindow(QtWidgets.QMainWindow):
             sample_dir = get_resource_path("samples", "sample_repo")
             if os.path.isdir(sample_dir):
                 self.profile.project.target_dir = sample_dir
+        if self.profile.project.output_dir == "." and (
+            getattr(sys, "frozen", False) or not os.access(os.path.abspath("."), os.W_OK)
+        ):
+            self.profile.project.output_dir = os.path.join(os.path.expanduser("~"), "CP2PDF_Output")
         self._dark_mode = False
         self._worker: Optional[BuildWorker] = None
         self._gh_worker: Optional[GitHubFetchWorker] = None
         self._schema_tabs: List[SchemaCategoryTab] = []
 
-        self.setWindowTitle("CP2PDF v2.0 — Contest Reference Studio")
+        self.setWindowTitle(f"CP2PDF v{__version__} — Contest Reference Studio")
         self.resize(1460, 880)
 
         self._build_toolbar()
@@ -70,6 +75,9 @@ class CP2PDFStudioWindow(QtWidgets.QMainWindow):
         self.target_lbl.editingFinished.connect(self._on_target_edited)
         btn_repo = QtWidgets.QPushButton("Open Repo...")
         btn_repo.clicked.connect(lambda: self._browse_dir("project", "target_dir"))
+        btn_sample = QtWidgets.QPushButton("Sample")
+        btn_sample.setToolTip("Load bundled CP sample repository")
+        btn_sample.clicked.connect(self._load_sample_repo)
         self.gh_btn = QtWidgets.QPushButton("GitHub...")
         self.gh_btn.clicked.connect(self._import_github_dialog)
 
@@ -97,6 +105,7 @@ class CP2PDFStudioWindow(QtWidgets.QMainWindow):
         tb.addWidget(QtWidgets.QLabel(" Repo: "))
         tb.addWidget(self.target_lbl)
         tb.addWidget(btn_repo)
+        tb.addWidget(btn_sample)
         tb.addWidget(self.gh_btn)
         tb.addSeparator()
         tb.addWidget(QtWidgets.QLabel(" Preset: "))
@@ -152,6 +161,17 @@ class CP2PDFStudioWindow(QtWidgets.QMainWindow):
         self._dark_mode = not self._dark_mode
         self.theme_btn.setText("Light Theme" if self._dark_mode else "Dark Theme")
         self._apply_theme()
+
+    def _load_sample_repo(self) -> None:
+        sample_dir = get_resource_path("samples", "sample_repo")
+        if not os.path.isdir(sample_dir):
+            QtWidgets.QMessageBox.warning(self, "Sample Not Found", f"Bundled sample directory not found: {sample_dir}")
+            return
+        self.profile.project.target_dir = sample_dir
+        self.target_lbl.setText(sample_dir)
+        self._sync_all_tabs()
+        self.tree_panel.reload_tree(self.profile)
+        self.refresh_tex_preview()
 
     def _on_target_edited(self) -> None:
         val = self.target_lbl.text().strip()

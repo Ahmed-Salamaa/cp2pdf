@@ -1,7 +1,7 @@
 # Maintainer: Ahmed Salama <https://github.com/Ahmed-Salamaa>
 
 pkgname=cp2pdf-git
-pkgver=2.0.0.r0.g0000000
+pkgver=2.1.0.r0.g0000000
 pkgrel=1
 pkgdesc="Competitive Programming Team Reference Document Studio (CLI, TUI, PyQt5 GUI, and Web App)"
 arch=('any')
@@ -38,7 +38,7 @@ sha256sums=('SKIP')
 pkgver() {
   cd "$srcdir/${pkgname}"
   git describe --long --tags 2>/dev/null | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' || \
-    printf "2.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+    printf "2.1.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {

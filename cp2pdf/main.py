@@ -10,12 +10,13 @@ import sys
 import tempfile
 from typing import List, Optional
 
+from cp2pdf import __version__
 from cp2pdf.core.tools import setup_bundled_path
 from cp2pdf.core.github_fetcher import fetch_github_repo, is_github_url
 from cp2pdf.core.pipeline import run_build_pipeline
 from cp2pdf.core.profile import BUILTIN_PRESETS, BuildProfile, get_preset_profile
 from cp2pdf.core.scanner import scan_directory
-from cp2pdf.env import load_dotenv
+from cp2pdf.env import load_dotenv, load_settings
 
 
 def _load_initial_profile(
@@ -160,10 +161,10 @@ def _handle_presets_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser(default_host: str = "127.0.0.1", default_port: int = 8000) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cp2pdf",
-        description="CP2PDF v2.0 — Competitive Programming Team Reference Document Studio (TUI / CLI / GUI / Web).",
+        description=f"CP2PDF v{__version__} — Competitive Programming Team Reference Document Studio (TUI / CLI / GUI / Web).",
     )
     parser.add_argument("--gui", action="store_true", help="Launch Desktop GUI Studio.")
     parser.add_argument("--web", action="store_true", help="Launch Web Studio & Backend Server.")
@@ -183,8 +184,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_gui.add_argument("--profile", default=None, help="Load JSON build profile.")
 
     p_web = sub.add_parser("web", help="Launch Web Studio and deployable WSGI backend.")
-    p_web.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1).")
-    p_web.add_argument("--port", type=int, default=8000, help="Bind port (default 8000).")
+    p_web.add_argument("--host", default=default_host, help=f"Bind host (default {default_host}).")
+    p_web.add_argument("--port", type=int, default=default_port, help=f"Bind port (default {default_port}).")
     p_web.add_argument("--data-dir", default=None, help="Workspace storage directory.")
     p_web.add_argument("--mode", choices=["development", "production"], default=None, help="Server mode (development or production).")
     p_web.add_argument("--dev", action="store_true", help="Shortcut for --mode development.")
@@ -218,9 +219,29 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _launch_gui_with_profile(args: argparse.Namespace) -> int:
+    try:
+        from cp2pdf.gui.app import launch_gui
+    except ImportError:
+        print(
+            "Error: PyQt5 is required for the Desktop Studio GUI. "
+            "Install via 'pip install PyQt5' or 'sudo pacman -S python-pyqt5'.",
+            file=sys.stderr,
+        )
+        return 1
+    profile = _load_initial_profile(
+        preset=getattr(args, "preset", None),
+        profile_path=getattr(args, "profile", None),
+        directory=getattr(args, "directory", None),
+        github_url=getattr(args, "github", None),
+    )
+    return launch_gui(profile)
+
+
 def run_app(argv: Optional[List[str]] = None) -> int:
     load_dotenv()
     setup_bundled_path()
+    settings = load_settings()
     raw_argv = list(sys.argv[1:] if argv is None else argv)
 
     # Support shorthand `cp2pdf <directory>` when first positional arg is not a known subcommand
@@ -228,26 +249,11 @@ def run_app(argv: Optional[List[str]] = None) -> int:
     if raw_argv and not raw_argv[0].startswith("-") and raw_argv[0] not in known_cmds:
         raw_argv = ["tui"] + raw_argv
 
-    parser = _build_parser()
+    parser = _build_parser(default_host=settings.host, default_port=settings.port)
     args = parser.parse_args(raw_argv)
 
     if args.gui or args.command == "gui":
-        try:
-            from cp2pdf.gui.app import launch_gui
-        except ImportError:
-            print(
-                "Error: PyQt5 is required for the Desktop Studio GUI. "
-                "Install via 'pip install PyQt5' or 'sudo pacman -S python-pyqt5'.",
-                file=sys.stderr,
-            )
-            return 1
-        profile = _load_initial_profile(
-            preset=getattr(args, "preset", None),
-            profile_path=getattr(args, "profile", None),
-            directory=getattr(args, "directory", None),
-            github_url=getattr(args, "github", None),
-        )
-        return launch_gui(profile)
+        return _launch_gui_with_profile(args)
 
     if args.web or args.command == "web":
         from cp2pdf.web.server import run_web_server
@@ -258,8 +264,8 @@ def run_app(argv: Optional[List[str]] = None) -> int:
         elif getattr(args, "mode", None):
             os.environ["CP2PDF_ENV"] = args.mode
         run_web_server(
-            host=getattr(args, "host", "127.0.0.1"),
-            port=getattr(args, "port", 8000),
+            host=getattr(args, "host", settings.host),
+            port=getattr(args, "port", settings.port),
             data_dir=getattr(args, "data_dir", None),
             open_browser=getattr(args, "open", False),
         )
@@ -270,6 +276,24 @@ def run_app(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "presets":
         return _handle_presets_cmd(args)
+
+    # Zero-argument launch: double-clicking a binary or CP2PDF_DEFAULT_UI=gui opens Desktop GUI directly.
+    if not raw_argv:
+        mode = settings.default_ui
+        if mode == "web":
+            from cp2pdf.web.server import run_web_server
+            run_web_server(host=settings.host, port=settings.port, open_browser=True)
+            return 0
+        want_gui = mode == "gui" or (
+            mode == "auto" and (getattr(sys, "frozen", False) or not sys.stdin.isatty() or not sys.stdout.isatty())
+        )
+        if want_gui:
+            try:
+                from cp2pdf.gui.app import launch_gui  # noqa: F401
+                return _launch_gui_with_profile(args)
+            except ImportError:
+                if mode == "gui":
+                    return _launch_gui_with_profile(args)
 
     profile = _load_initial_profile(
         preset=getattr(args, "preset", None),

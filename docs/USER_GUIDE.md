@@ -1,6 +1,6 @@
-# CP2PDF v2.0 User Guide
+# CP2PDF v2.1 User Guide
 
-This guide covers all four interfaces of **CP2PDF v2.0**: the **Web Studio**, **PyQt5 Desktop GUI**, **9-Tab Terminal UI**, and **Headless CLI**.
+This guide covers all four interfaces of **CP2PDF v2.1**: the **Web Studio**, **PyQt5 Desktop GUI**, **9-Tab Terminal UI**, and **Headless CLI**.
 
 ---
 
@@ -9,6 +9,7 @@ This guide covers all four interfaces of **CP2PDF v2.0**: the **Web Studio**, **
 Start locally with:
 ```bash
 python3 run.py web --host 127.0.0.1 --port 8000 --open
+# Use --prod / --dev to switch CP2PDF_ENV between production and development
 ```
 
 ### Creating or Opening a Workspace
@@ -26,7 +27,7 @@ Each browser session automatically receives an isolated `cp2pdf_sid` cookie. Use
   - Filter files, check/uncheck files or folders, reorder siblings with **Up / Down**, create files with **+ File**, or import a new GitHub repo with **GitHub**.
   - Click any file to open it in the **Source & Overrides** editor (`Ctrl+S` / `Cmd+S` saves immediately).
 - **Center Stage**:
-  - **Customizer**: Configure all 9 categories while watching the **Live Layout Blueprint** update instantaneously.
+  - **Customizer**: Configure all 9 categories while watching the **Live Layout Blueprint** update instantaneously. Your theme, style customizations, and workspace selections are saved automatically in your browser (`localStorage`), while the server only retains uploaded source files for the configured TTL.
   - **Source & Overrides**: Edit source code / Markdown and configure per-file `Custom Title`, `Complexity`, `Language`, `Pre-file Note`, `Page break before`, and `Column break before`.
   - **Live `.tex`**: Inspect or copy the exact generated `master.tex`.
 - **Right Stage (PDF Output)**:
@@ -43,7 +44,7 @@ Launch with:
 python3 run.py gui [directory_or_github_url] [--preset NAME] [--profile FILE]
 ```
 
-- **Top Toolbar**: Choose local **Open Repo...**, import from **GitHub...**, apply built-in **Presets**, **Load/Save JSON** profiles, toggle **Light/Dark Theme**, **Refresh .tex**, and **Compile PDF** asynchronously in a background thread.
+- **Top Toolbar**: Choose local **Open Repo...**, reload the bundled **Sample**, import from **GitHub...**, apply built-in **Presets**, **Load/Save JSON** profiles, toggle **Light/Dark Theme**, **Refresh .tex**, and **Compile PDF** asynchronously in a background thread.
 - **Left Pane**: Searchable tri-state tree (`All`, `None`, `+Fold`, `-Fold`, `Up`, `Down`) plus bottom **Overrides** and **Edit Source** tabs.
 - **Center Pane**: 9 scrollable customization tabs + **Live .tex** tab.
 - **Right Pane**: Page budget badge (`Pages: X / 25`), artifact switcher (when split mode is enabled), page navigation, zoom controls, **Open PDF**, and compiler log.

@@ -1,6 +1,6 @@
 # Multi-User Production Deployment Guide
 
-CP2PDF v2.0 ships as a WSGI web application (`cp2pdf.web.wsgi:app`) backed by **SQLite WAL** (`state.sqlite3`) and per-user session isolation (`cp2pdf_sid` `HttpOnly` cookie / `X-CP2PDF-Session` header). Multiple Gunicorn workers share state cleanly with zero external Redis or database service required.
+CP2PDF v2.1 ships as a WSGI web application (`cp2pdf.web.wsgi:app`) backed by **SQLite WAL** (`state.sqlite3`), browser-saved styles (`localStorage`), file-only workspace storage, and automatic background self-cleaning. Multiple Gunicorn workers share state cleanly with zero external Redis or database service required.
 
 ---
 
@@ -11,6 +11,9 @@ CP2PDF automatically loads a `.env` file from your working directory (or `CP2PDF
 | Variable | Default | Description |
 |---|---|---|
 | `CP2PDF_ENV` | `development` | Set to `production` to redact internal server paths and stack traces from API/log responses |
+| `CP2PDF_DEFAULT_UI` | `auto` | Default UI on zero-arg launch (`auto`, `gui`, `tui`, `web`) |
+| `CP2PDF_HOST` | `127.0.0.1` | Default web server bind host (`cp2pdf web`) |
+| `CP2PDF_PORT` | `8000` | Default web server bind port (also honors `PORT`) |
 | `CP2PDF_LOCAL_COMPILE_TIMEOUT_SEC` | `0` (open) | Local CLI/TUI/GUI LaTeX timeout (`0` = unlimited / no timeout) |
 | `CP2PDF_LOCAL_TOOL_TIMEOUT_SEC` | `0` (open) | Local CLI/TUI/GUI `pandoc`/`rsvg-convert` timeout (`0` = unlimited) |
 | `CP2PDF_WEB_COMPILE_TIMEOUT_SEC` | `180` | Bounded per-pass LaTeX timeout on Web (seconds) |
@@ -24,12 +27,15 @@ CP2PDF automatically loads a `.env` file from your working directory (or `CP2PDF
 | `CP2PDF_MAX_ACTIVE_BUILDS_PER_USER` | `2` | Max concurrent queued/running builds per user |
 | `CP2PDF_MAX_PROJECTS_PER_USER` | `20` | Max stored workspaces per user session |
 | `CP2PDF_MAX_DISK_MB` | `2048` | Global workspace disk cap (oldest workspaces are LRU-evicted) |
-| `CP2PDF_RETENTION_HOURS` | `2` | Uploaded workspace file TTL before automatic self-cleanup (browser styles remain in `localStorage`) |
+| `CP2PDF_RETENTION_HOURS` | `2` | Uploaded workspace file TTL before automatic self-cleanup (or use `CP2PDF_RETENTION_MINUTES`) |
 | `CP2PDF_JOB_RETENTION_MINUTES` | `30` | Completed/failed job artifact TTL before automatic cleanup |
 | `CP2PDF_MAX_JOBS_PER_PROJECT` | `2` | Max retained job artifacts per workspace (older builds are pruned immediately) |
 | `CP2PDF_CLEANUP_INTERVAL_SEC` | `120` | Background janitor interval for automatic self-cleaning |
+| `CP2PDF_MD_CACHE_MAX_MB` | `64` | Max disk size in MB for the Pandoc/SVG fragment cache |
 | `CP2PDF_PRERENDER_PAGES` | `3` | Pages pre-rendered to PNG after build (remaining pages render on demand) |
+| `CP2PDF_RENDER_DPI` | `125` | PNG preview resolution in DPI |
 | `CP2PDF_BUILD_THREADS` | `2` | Worker thread pool size per Gunicorn worker |
+| `CP2PDF_TEX_EXTRA_MEM` | `20000000` | Extra TeX memory words (`extra_mem_bot` / `extra_mem_top`) for large 1,000+ file repos |
 
 ---
 

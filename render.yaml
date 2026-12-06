@@ -19,5 +19,13 @@ services:
         value: "2"
       - key: CP2PDF_JOB_RETENTION_MINUTES
         value: "30"
+      - key: CP2PDF_MAX_JOBS_PER_PROJECT
+        value: "2"
+      - key: CP2PDF_CLEANUP_INTERVAL_SEC
+        value: "120"
+      - key: CP2PDF_PRERENDER_PAGES
+        value: "3"
+      - key: CP2PDF_MD_CACHE_MAX_MB
+        value: "64"
       - key: CP2PDF_MAX_BUILDS_PER_MIN
         value: "12"

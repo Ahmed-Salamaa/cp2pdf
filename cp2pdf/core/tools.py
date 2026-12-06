@@ -45,6 +45,14 @@ def can_compile_latex(engine: str = "pdflatex") -> bool:
     return bool(shutil.which(engine)) or bool(shutil.which("tectonic"))
 
 
+def resolve_effective_engine(requested: str = "pdflatex") -> str:
+    """Return 'tectonic' when pdflatex is requested but absent and bundled tectonic exists."""
+    eng = (requested or "pdflatex").strip().lower()
+    if eng == "pdflatex" and not shutil.which("pdflatex") and shutil.which("tectonic"):
+        return "tectonic"
+    return eng
+
+
 def render_pages(
     pdf_path: str,
     prefix: str,

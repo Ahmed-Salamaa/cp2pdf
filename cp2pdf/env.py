@@ -1,20 +1,72 @@
-"""Zero-dependency .env loader and timeout resolution for local vs. web execution."""
+"""Centralized environment configuration, .env loader, and path redaction for CP2PDF."""
 
 from __future__ import annotations
 
 import os
 import re
+import tempfile
+from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from cp2pdf.resources import get_resource_path
 
 _UNLIMITED_TOKENS = {"0", "-1", "none", "null", "unlimited", "open", "inf", "infinite"}
+_TRUE_TOKENS = {"1", "true", "yes", "on"}
+_FALSE_TOKENS = {"0", "false", "no", "off"}
 _TMP_DIR_RE = re.compile(r"/tmp/tmp[A-Za-z0-9_]+")
+
+
+def env_str(key: str, default: str = "") -> str:
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    val = raw.strip()
+    return val if val else default
+
+
+def env_int(key: str, default: int, minimum: Optional[int] = None) -> int:
+    raw = os.environ.get(key)
+    if raw is None or not raw.strip():
+        val = default
+    else:
+        try:
+            val = int(raw.strip())
+        except ValueError:
+            val = default
+    if minimum is not None:
+        val = max(minimum, val)
+    return val
+
+
+def env_float(key: str, default: float, minimum: Optional[float] = None) -> float:
+    raw = os.environ.get(key)
+    if raw is None or not raw.strip():
+        val = default
+    else:
+        try:
+            val = float(raw.strip())
+        except ValueError:
+            val = default
+    if minimum is not None:
+        val = max(minimum, val)
+    return val
+
+
+def env_bool(key: str, default: bool = False) -> bool:
+    raw = os.environ.get(key)
+    if raw is None or not raw.strip():
+        return default
+    low = raw.strip().lower()
+    if low in _TRUE_TOKENS:
+        return True
+    if low in _FALSE_TOKENS:
+        return False
+    return default
 
 
 def get_app_env() -> str:
     """Return 'production' when CP2PDF_ENV is production/prod, otherwise 'development'."""
-    val = (os.environ.get("CP2PDF_ENV") or "development").strip().lower()
+    val = env_str("CP2PDF_ENV", "development").lower()
     if val in ("production", "prod"):
         return "production"
     return "development"
@@ -44,6 +96,77 @@ def redact_server_paths(text: str, replacements: Optional[List[Tuple[str, str]]]
             out = out.replace(prefix, label)
     out = _TMP_DIR_RE.sub("<build>", out)
     return out
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    """Live runtime settings resolved from environment variables / .env."""
+
+    app_env: str
+    default_ui: str
+    host: str
+    port: int
+    trust_proxy: bool
+    data_dir: str
+    max_upload_mb: int
+    max_disk_mb: int
+    max_projects_per_user: int
+    max_builds_per_min: int
+    max_active_builds_per_user: int
+    retention_seconds: float
+    job_retention_seconds: float
+    max_jobs_per_project: int
+    cleanup_interval_sec: float
+    md_cache_max_mb: int
+    build_threads: int
+    prerender_pages: int
+    render_dpi: int
+    tex_extra_mem: int
+
+
+def load_settings(data_dir: Optional[str] = None) -> AppSettings:
+    """Resolve current AppSettings from os.environ (never cached across mock.patch calls)."""
+    default_ui = env_str("CP2PDF_DEFAULT_UI", "auto").lower()
+    if default_ui not in ("auto", "gui", "tui", "web"):
+        default_ui = "auto"
+
+    raw_port = os.environ.get("CP2PDF_PORT") or os.environ.get("PORT") or "8000"
+    try:
+        port = max(1, min(65535, int(str(raw_port).strip())))
+    except ValueError:
+        port = 8000
+
+    if os.environ.get("CP2PDF_RETENTION_MINUTES"):
+        retention_seconds = env_float("CP2PDF_RETENTION_MINUTES", 120.0, minimum=1.0) * 60.0
+    else:
+        retention_seconds = env_float("CP2PDF_RETENTION_HOURS", 2.0, minimum=0.05) * 3600.0
+
+    resolved_data = os.path.abspath(
+        data_dir or env_str("CP2PDF_DATA_DIR") or os.path.join(tempfile.gettempdir(), "cp2pdf_web_data")
+    )
+
+    return AppSettings(
+        app_env=get_app_env(),
+        default_ui=default_ui,
+        host=env_str("CP2PDF_HOST", "127.0.0.1"),
+        port=port,
+        trust_proxy=env_bool("CP2PDF_TRUST_PROXY", False),
+        data_dir=resolved_data,
+        max_upload_mb=env_int("CP2PDF_MAX_UPLOAD_MB", 32, minimum=1),
+        max_disk_mb=env_int("CP2PDF_MAX_DISK_MB", 2048, minimum=16),
+        max_projects_per_user=env_int("CP2PDF_MAX_PROJECTS_PER_USER", 20, minimum=1),
+        max_builds_per_min=env_int("CP2PDF_MAX_BUILDS_PER_MIN", 12, minimum=0),
+        max_active_builds_per_user=env_int("CP2PDF_MAX_ACTIVE_BUILDS_PER_USER", 2, minimum=1),
+        retention_seconds=retention_seconds,
+        job_retention_seconds=env_float("CP2PDF_JOB_RETENTION_MINUTES", 30.0, minimum=1.0) * 60.0,
+        max_jobs_per_project=env_int("CP2PDF_MAX_JOBS_PER_PROJECT", 2, minimum=1),
+        cleanup_interval_sec=env_float("CP2PDF_CLEANUP_INTERVAL_SEC", 120.0, minimum=15.0),
+        md_cache_max_mb=env_int("CP2PDF_MD_CACHE_MAX_MB", 64, minimum=4),
+        build_threads=env_int("CP2PDF_BUILD_THREADS", 2, minimum=1),
+        prerender_pages=env_int("CP2PDF_PRERENDER_PAGES", 3, minimum=1),
+        render_dpi=env_int("CP2PDF_RENDER_DPI", 125, minimum=72),
+        tex_extra_mem=env_int("CP2PDF_TEX_EXTRA_MEM", 20000000, minimum=1000000),
+    )
 
 
 def _strip_quotes(val: str) -> str:

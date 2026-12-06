@@ -8,6 +8,7 @@ import webbrowser
 from typing import Optional
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
+from cp2pdf import __version__
 from cp2pdf.env import get_app_env, is_dev_mode
 from cp2pdf.web.app import create_app
 
@@ -38,7 +39,7 @@ def run_web_server(
     app = create_app(data_dir=data_dir)
     httpd = make_server(host, port, app, server_class=ThreadingWSGIServer, handler_class=_KeepAliveHandler)
     url = f"http://{host}:{port}"
-    print(f"CP2PDF v2.0 Web Studio [{get_app_env()}] running at {url}")
+    print(f"CP2PDF v{__version__} Web Studio [{get_app_env()}] running at {url}")
     print("Press Ctrl+C to stop.")
 
     if open_browser:

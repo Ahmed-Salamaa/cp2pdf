@@ -16,8 +16,9 @@ from http.cookies import SimpleCookie
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs
 
+from cp2pdf import __version__
 from cp2pdf.core.profile import BUILTIN_PRESETS, BuildProfile, PROFILE_SCHEMA
-from cp2pdf.env import get_app_env, is_dev_mode, load_dotenv
+from cp2pdf.env import env_bool, get_app_env, is_dev_mode, load_dotenv
 from cp2pdf.resources import get_resource_path
 from cp2pdf.web.storage import PathSecurityError, RateLimitError, WorkspaceManager
 
@@ -58,8 +59,7 @@ class CP2PDFWebApp:
         return sid, owner_hash, True
 
     def _client_ip(self, environ: Dict[str, Any]) -> str:
-        trust_proxy = os.environ.get("CP2PDF_TRUST_PROXY", "").lower() in ("1", "true", "yes")
-        if trust_proxy:
+        if env_bool("CP2PDF_TRUST_PROXY", False):
             xff = environ.get("HTTP_X_FORWARDED_FOR") or ""
             if xff:
                 return xff.split(",")[0].strip()
@@ -399,7 +399,7 @@ class CP2PDFWebApp:
             "200 OK",
             {
                 "ok": True,
-                "version": "2.0.0",
+                "version": __version__,
                 "mode": get_app_env(),
                 "multi_user": True,
                 "retention_seconds": int(self.manager.retention_seconds),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import curses
 from typing import List, Optional, Tuple, Union
 
+from cp2pdf import __version__
 from cp2pdf.core.profile import BuildProfile, ItemOverride
 from cp2pdf.core.scanner import TreeNode, flatten_selected_files
 from cp2pdf.ui.config_menu import _edit_string_modal, _safe_addstr
@@ -171,7 +172,7 @@ def run_interactive_ui(
                 offset = cursor_y - max_visible + 1
 
             sel_count = len(flatten_selected_files(tree_root))
-            header_text = f" CP2PDF v2.0 - File Selection ({sel_count} files selected) "
+            header_text = f" CP2PDF v{__version__} - File Selection ({sel_count} files selected) "
             if search_query:
                 header_text += f"[Filter: {search_query}] "
             attr_header = (curses.color_pair(1) | curses.A_BOLD) if has_color else curses.A_BOLD

@@ -10,7 +10,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from cp2pdf.env import is_dev_mode, resolve_timeout
+from cp2pdf.env import env_int, is_dev_mode, resolve_timeout
 
 _UNSET = object()
 
@@ -61,8 +61,9 @@ def count_pdf_pages(pdf_path: str) -> int:
 def _tex_subprocess_env() -> Dict[str, str]:
     """Expand TeX capacity limits so large 1,000+ file notebooks compile cleanly."""
     env = os.environ.copy()
-    env.setdefault("extra_mem_bot", "20000000")
-    env.setdefault("extra_mem_top", "20000000")
+    mem = str(env_int("CP2PDF_TEX_EXTRA_MEM", 20000000, minimum=1000000))
+    env.setdefault("extra_mem_bot", mem)
+    env.setdefault("extra_mem_top", mem)
     env.setdefault("pool_size", "10000000")
     env.setdefault("buf_size", "1000000")
     env.setdefault("save_size", "100000")

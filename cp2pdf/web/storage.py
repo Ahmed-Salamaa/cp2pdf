@@ -22,7 +22,7 @@ from cp2pdf.core.md_converter import cleanup_md_cache
 from cp2pdf.core.pipeline import BuildResult, generate_preview_tex_string, run_build_pipeline
 from cp2pdf.core.profile import BuildProfile, get_preset_profile
 from cp2pdf.core.scanner import flatten_selected_files, scan_directory, serialize_tree
-from cp2pdf.env import redact_server_paths, resolve_timeout
+from cp2pdf.env import load_settings, redact_server_paths, resolve_timeout
 from cp2pdf.resources import get_resource_path
 from cp2pdf.web.db import StateDB
 
@@ -97,29 +97,27 @@ class WorkspaceManager:
     """Manages per-user isolated workspaces, cross-worker SQLite state, and compilation jobs."""
 
     def __init__(self, data_dir: Optional[str] = None):
-        self.data_dir = os.path.abspath(
-            data_dir or os.environ.get("CP2PDF_DATA_DIR") or os.path.join(tempfile.gettempdir(), "cp2pdf_web_data")
-        )
+        cfg = load_settings(data_dir=data_dir)
+        self.data_dir = cfg.data_dir
         self.projects_dir = os.path.join(self.data_dir, "projects")
         self.jobs_dir = os.path.join(self.data_dir, "jobs")
         os.makedirs(self.projects_dir, exist_ok=True)
         os.makedirs(self.jobs_dir, exist_ok=True)
 
-        self.max_upload_bytes = int(os.environ.get("CP2PDF_MAX_UPLOAD_MB", "32")) * 1024 * 1024
-        if "CP2PDF_RETENTION_MINUTES" in os.environ:
-            self.retention_seconds = float(os.environ.get("CP2PDF_RETENTION_MINUTES", "120")) * 60
-        else:
-            self.retention_seconds = float(os.environ.get("CP2PDF_RETENTION_HOURS", "2")) * 3600
-        self.job_retention_seconds = float(os.environ.get("CP2PDF_JOB_RETENTION_MINUTES", "30")) * 60
-        self.max_jobs_per_project = max(1, int(os.environ.get("CP2PDF_MAX_JOBS_PER_PROJECT", "2")))
-        self.prerender_pages = max(1, int(os.environ.get("CP2PDF_PRERENDER_PAGES", "3")))
-        self.cleanup_interval_sec = max(15.0, float(os.environ.get("CP2PDF_CLEANUP_INTERVAL_SEC", "120")))
-        self.max_projects_per_user = int(os.environ.get("CP2PDF_MAX_PROJECTS_PER_USER", "20"))
-        self.max_builds_per_min = int(os.environ.get("CP2PDF_MAX_BUILDS_PER_MIN", "12"))
-        self.max_active_builds_per_user = int(os.environ.get("CP2PDF_MAX_ACTIVE_BUILDS_PER_USER", "2"))
-        self.max_total_disk_bytes = int(os.environ.get("CP2PDF_MAX_DISK_MB", "2048")) * 1024 * 1024
+        self.max_upload_bytes = cfg.max_upload_mb * 1024 * 1024
+        self.retention_seconds = cfg.retention_seconds
+        self.job_retention_seconds = cfg.job_retention_seconds
+        self.max_jobs_per_project = cfg.max_jobs_per_project
+        self.prerender_pages = cfg.prerender_pages
+        self.render_dpi = cfg.render_dpi
+        self.cleanup_interval_sec = cfg.cleanup_interval_sec
+        self.md_cache_max_bytes = cfg.md_cache_max_mb * 1024 * 1024
+        self.max_projects_per_user = cfg.max_projects_per_user
+        self.max_builds_per_min = cfg.max_builds_per_min
+        self.max_active_builds_per_user = cfg.max_active_builds_per_user
+        self.max_total_disk_bytes = cfg.max_disk_mb * 1024 * 1024
         self.render_timeout_sec = resolve_timeout(["CP2PDF_WEB_RENDER_TIMEOUT_SEC"], default=60)
-        build_threads = max(1, int(os.environ.get("CP2PDF_BUILD_THREADS", "2")))
+        build_threads = cfg.build_threads
 
         self.db = StateDB(os.path.join(self.data_dir, "state.sqlite3"))
         self._build_executor = ThreadPoolExecutor(max_workers=build_threads)
@@ -235,7 +233,10 @@ class WorkspaceManager:
                 pass
 
             # 6. Prune Pandoc / SVG disk cache
-            stats["md_cache_removed"] = cleanup_md_cache(max_age_sec=self.retention_seconds)
+            stats["md_cache_removed"] = cleanup_md_cache(
+                max_age_sec=self.retention_seconds,
+                max_bytes=self.md_cache_max_bytes,
+            )
         return stats
 
     def maybe_run_maintenance(self) -> None:
@@ -483,7 +484,7 @@ class WorkspaceManager:
             return cached
         prefix = os.path.join(art_pages_dir, f"single_{page_num}_{os.getpid()}")
         tools.render_pages(
-            pdf_path, prefix, int(RENDER_DPI), first=page_num, last=page_num, single=True,
+            pdf_path, prefix, self.render_dpi, first=page_num, last=page_num, single=True,
             timeout=self.render_timeout_sec,
         )
         out_png = prefix + ".png"
@@ -499,7 +500,7 @@ class WorkspaceManager:
         os.makedirs(art_pages_dir, exist_ok=True)
         prefix = os.path.join(art_pages_dir, "batch")
         try:
-            tools.render_pages(pdf_path, prefix, int(RENDER_DPI), first=2, last=end_page, timeout=30)
+            tools.render_pages(pdf_path, prefix, self.render_dpi, first=2, last=end_page, timeout=30)
             for fn in os.listdir(art_pages_dir):
                 m = re.fullmatch(r"batch-(\d+)\.png", fn)
                 if m:

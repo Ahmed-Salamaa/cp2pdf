@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
 from cp2pdf.config import DOC_EXTENSIONS
+from cp2pdf.core import tools
 from cp2pdf.core.code_processor import preprocess_code_file
 from cp2pdf.core.md_converter import convert_markdown_files
 from cp2pdf.core.pdf_compiler import CompileOutcome, compile_pdf
@@ -78,7 +79,7 @@ def _prepare_files(
     total_lines = 0
     pre_code_files: List[str] = []
 
-    ascii_safe = profile.project.latex_engine == "pdflatex"
+    ascii_safe = tools.resolve_effective_engine(profile.project.latex_engine) == "pdflatex"
     for fpath in files:
         if fpath.lower().endswith(DOC_EXTENSIONS):
             if ascii_safe and not fpath.lower().endswith(".md") and not fpath.isascii():

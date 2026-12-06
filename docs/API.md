@@ -1,4 +1,4 @@
-# CP2PDF v2.0 REST API Reference
+# CP2PDF v2.1 REST API Reference
 
 The Web backend exposes a stateless, multi-user REST API over WSGI (`cp2pdf.web.wsgi:app`).
 
