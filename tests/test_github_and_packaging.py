@@ -3,6 +3,7 @@ import io
 import json
 import os
 import sys
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -12,6 +13,7 @@ import yaml
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from cp2pdf.core import pdf_compiler, tools
 from cp2pdf.core.github_fetcher import GitHubRepoSpec, fetch_github_repo, is_github_url, parse_github_spec
 from cp2pdf.resources import get_resource_path
 from cp2pdf.web.app import create_app
@@ -147,14 +149,28 @@ class TestGitHubAndPackaging(unittest.TestCase):
         self.assertEqual(normalize_platform_tag("Windows", "AMD64"), "windows-x86_64")
         self.assertEqual(normalize_platform_tag("Darwin", "arm64"), "macos-arm64")
 
-        win_args = build_pyinstaller_args(repo_root, "cp2pdf-windows-x86_64", target_os="Windows")
+        win_args = build_pyinstaller_args(
+            repo_root,
+            "cp2pdf-windows-x86_64-offline",
+            target_os="Windows",
+            tectonic_cache="tools_cache/tectonic_cache.tar.gz",
+        )
         self.assertTrue(any(";" in a for a in win_args if "web/static" in a))
+        self.assertTrue(any("cp2pdf/fonts" in a for a in win_args))
         self.assertTrue(any(".env.example" in a for a in win_args))
+        self.assertTrue(any("tectonic_cache.tar.gz" in a for a in win_args))
         self.assertIn("unicurses", win_args)
 
-        lin_args = build_pyinstaller_args(repo_root, "cp2pdf-linux-x86_64", target_os="Linux")
+        lin_args = build_pyinstaller_args(
+            repo_root,
+            "cp2pdf-linux-x86_64-offline",
+            target_os="Linux",
+            tectonic_cache="tools_cache/tectonic_cache.tar.gz",
+        )
         self.assertTrue(any(":" in a for a in lin_args if "web/static" in a))
+        self.assertTrue(any("cp2pdf/fonts" in a for a in lin_args))
         self.assertTrue(any(".env.example" in a for a in lin_args))
+        self.assertTrue(any("tectonic_cache.tar.gz" in a for a in lin_args))
         self.assertIn("cp2pdf.web.wsgi", lin_args)
 
         ci_path = os.path.join(repo_root, ".github", "workflows", "ci.yml")
@@ -171,9 +187,9 @@ class TestGitHubAndPackaging(unittest.TestCase):
         self.assertEqual(
             artifact_names,
             {
-                "cp2pdf-linux-x86_64", "cp2pdf-linux-x86_64-full",
-                "cp2pdf-windows-x86_64", "cp2pdf-windows-x86_64-full",
-                "cp2pdf-macos-arm64", "cp2pdf-macos-arm64-full",
+                "cp2pdf-linux-x86_64", "cp2pdf-linux-x86_64-full", "cp2pdf-linux-x86_64-offline",
+                "cp2pdf-windows-x86_64", "cp2pdf-windows-x86_64-full", "cp2pdf-windows-x86_64-offline",
+                "cp2pdf-macos-arm64", "cp2pdf-macos-arm64-full", "cp2pdf-macos-arm64-offline",
             },
         )
         self.assertIn("release", rel["jobs"])
@@ -189,6 +205,57 @@ class TestGitHubAndPackaging(unittest.TestCase):
 
         for dep in ("pypdfium2", "svglib", "reportlab", "lxml"):
             self.assertIn(dep, _BUILD_MOD.FULL_COLLECT_ALL)
+
+    def test_tectonic_offline_cache_seeding_and_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good_tar = os.path.join(tmp, "tectonic_cache.tar.gz")
+            with tarfile.open(good_tar, "w:gz") as tf:
+                payload = b"cached-fmt-bytes"
+                ti = tarfile.TarInfo("formats/default.fmt")
+                ti.size = len(payload)
+                tf.addfile(ti, io.BytesIO(payload))
+
+            cache_dir = os.path.join(tmp, "cache")
+            seeded_dir = tools.ensure_tectonic_cache(cache_dir_override=cache_dir, archive_override=good_tar)
+            self.assertEqual(seeded_dir, cache_dir)
+            fmt_path = os.path.join(cache_dir, "formats", "default.fmt")
+            self.assertTrue(os.path.isfile(fmt_path))
+
+            # Idempotency: marker prevents re-extracting or overwriting user files
+            with open(fmt_path, "wb") as uf:
+                uf.write(b"user-modified")
+            tools.ensure_tectonic_cache(cache_dir_override=cache_dir, archive_override=good_tar)
+            with open(fmt_path, "rb") as uf:
+                self.assertEqual(uf.read(), b"user-modified")
+
+            # Traversal entries must be rejected
+            bad_tar = os.path.join(tmp, "bad.tar.gz")
+            with tarfile.open(bad_tar, "w:gz") as tf:
+                ti_bad = tarfile.TarInfo("../evil.txt")
+                ti_bad.size = 4
+                tf.addfile(ti_bad, io.BytesIO(b"evil"))
+            with self.assertRaises(ValueError):
+                tools.ensure_tectonic_cache(cache_dir_override=os.path.join(tmp, "c2"), archive_override=bad_tar)
+
+            # Verify _compile_with_tectonic passes --only-cached and TECTONIC_CACHE_DIR when offline=1
+            tex_p = os.path.join(tmp, "sample.tex")
+            with open(tex_p, "w", encoding="utf-8") as tf_tex:
+                tf_tex.write("\\documentclass{article}\\begin{document}ok\\end{document}")
+
+            captured = {}
+
+            def fake_run(cmd, **kwargs):
+                captured["cmd"] = cmd
+                captured["env"] = kwargs.get("env")
+                return mock.Mock(returncode=1, stdout="")
+
+            with mock.patch.dict(os.environ, {"CP2PDF_TECTONIC_OFFLINE": "1"}, clear=False):
+                with mock.patch("cp2pdf.core.tools.ensure_tectonic_cache", return_value=cache_dir):
+                    with mock.patch("cp2pdf.core.pdf_compiler.subprocess.run", side_effect=fake_run):
+                        pdf_compiler._compile_with_tectonic(tex_p, None, None)
+
+            self.assertIn("--only-cached", captured["cmd"])
+            self.assertEqual(captured["env"]["TECTONIC_CACHE_DIR"], cache_dir)
 
 
 if __name__ == "__main__":

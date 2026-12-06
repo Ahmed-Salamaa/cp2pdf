@@ -1,6 +1,6 @@
 pkgbase = cp2pdf
 	pkgdesc = Competitive Programming Team Reference Document Studio (CLI, TUI, PyQt5 GUI, and Web App)
-	pkgver = 2.1.1
+	pkgver = 2.2.0
 	pkgrel = 1
 	url = https://github.com/Ahmed-Salamaa/cp2pdf
 	arch = any
@@ -21,7 +21,7 @@ pkgbase = cp2pdf
 	optdepends = texlive-xetex: XeLaTeX engine support
 	optdepends = texlive-luatex: LuaLaTeX engine support
 	optdepends = gunicorn: Production multi-worker WSGI web server
-	source = cp2pdf-2.1.1.tar.gz::https://github.com/Ahmed-Salamaa/cp2pdf/archive/refs/tags/v2.1.1.tar.gz
+	source = cp2pdf-2.2.0.tar.gz::https://github.com/Ahmed-Salamaa/cp2pdf/archive/refs/tags/v2.2.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = cp2pdf

@@ -33,7 +33,7 @@ class TestArchPackaging(unittest.TestCase):
             pb_text = f.read()
         for expected in (
             "pkgname=cp2pdf",
-            "pkgver=2.1.1",
+            "pkgver=2.2.0",
             "arch=('any')",
             "pandoc-cli",
             "python-pyqt5",

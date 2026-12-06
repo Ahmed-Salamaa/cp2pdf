@@ -202,6 +202,8 @@ class TypographyConfig:
     mono_font_family: str = "Default"
     custom_main_font: str = ""
     custom_mono_font: str = ""
+    arabic_support: str = "auto"  # auto | on | off
+    arabic_font: str = ""
     font_size: str = "10pt"
     code_font_size: str = "footnotesize"
     line_spacing: float = 1.0
@@ -439,7 +441,7 @@ PROFILE_SCHEMA: List[Dict[str, Any]] = [
             {"section": "project", "key": "output_basename", "label": "Output Base Name", "kind": "str", "help": "Base filename without extension."},
             {"section": "project", "key": "output_format", "label": "Output Format", "kind": "choice", "choices": ["both", "pdf", "tex"], "help": "Generate PDF, LaTeX source, or both."},
             {"section": "project", "key": "split_documents", "label": "Split Documents", "kind": "choice", "choices": ["no", "docs_and_code", "per_top_folder"], "help": "Single combined PDF, separate Docs/Code, or per-top-folder."},
-            {"section": "project", "key": "latex_engine", "label": "LaTeX Engine", "kind": "choice", "choices": ["pdflatex", "xelatex", "lualatex"], "help": "TeX compiler engine."},
+            {"section": "project", "key": "latex_engine", "label": "LaTeX Engine", "kind": "choice", "choices": ["pdflatex", "xelatex", "lualatex", "tectonic"], "help": "TeX compiler engine."},
             {"section": "project", "key": "compile_passes", "label": "Compile Passes", "kind": "int", "min": 1, "max": 5, "help": "Number of compiler runs for TOC and page refs."},
             {"section": "project", "key": "sort_order", "label": "Sort Order", "kind": "choice", "choices": ["dirs_first_alpha", "alpha", "extension", "custom"], "help": "Ordering of files and folders in output."},
             {"section": "project", "key": "supported_extensions", "label": "Supported Extensions", "kind": "list", "help": "Comma-separated extensions scanned from repo."},
@@ -511,6 +513,8 @@ PROFILE_SCHEMA: List[Dict[str, Any]] = [
             {"section": "typography", "key": "mono_font_family", "label": "Code Mono Font", "kind": "choice", "choices": ["Default", "Courier", "DejaVu Sans Mono", "Custom Mono (XeLaTeX/LuaLaTeX)"], "help": "Monospace typeface for listings."},
             {"section": "typography", "key": "custom_main_font", "label": "Custom System Font", "kind": "str", "help": "Font name for XeLaTeX/LuaLaTeX fontspec."},
             {"section": "typography", "key": "custom_mono_font", "label": "Custom Mono Font", "kind": "str", "help": "Mono font name for XeLaTeX/LuaLaTeX fontspec."},
+            {"section": "typography", "key": "arabic_support", "label": "Arabic RTL Support", "kind": "choice", "choices": ["auto", "on", "off"], "help": "Shape Arabic text/comments automatically with XeTeX/LuaTeX/Tectonic."},
+            {"section": "typography", "key": "arabic_font", "label": "Arabic Font Override", "kind": "str", "help": "Optional Arabic OpenType font name (blank uses bundled Noto Sans Arabic)."},
             {"section": "typography", "key": "font_size", "label": "Base Font Size", "kind": "choice", "choices": FONT_SIZE_CHOICES, "help": "Base document text size."},
             {"section": "typography", "key": "code_font_size", "label": "Code Font Size", "kind": "choice", "choices": ["tiny", "scriptsize", "footnotesize", "small", "normalsize"], "help": "LaTeX size command for code listings."},
             {"section": "typography", "key": "line_spacing", "label": "Line Spacing", "kind": "float", "min": 0.75, "max": 2.0, "help": "Line spread multiplier (e.g. 0.95, 1.0, 1.15)."},

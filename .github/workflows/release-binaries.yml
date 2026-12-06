@@ -18,25 +18,49 @@ jobs:
           - os: ubuntu-latest
             artifact_name: cp2pdf-linux-x86_64
             full: false
+            offline: false
           - os: ubuntu-latest
             artifact_name: cp2pdf-linux-x86_64-full
             full: true
+            offline: false
+            tectonic_asset: x86_64-unknown-linux-musl.tar.gz
+            pandoc_asset: linux-amd64.tar.gz
+          - os: ubuntu-latest
+            artifact_name: cp2pdf-linux-x86_64-offline
+            full: true
+            offline: true
             tectonic_asset: x86_64-unknown-linux-musl.tar.gz
             pandoc_asset: linux-amd64.tar.gz
           - os: windows-latest
             artifact_name: cp2pdf-windows-x86_64
             full: false
+            offline: false
           - os: windows-latest
             artifact_name: cp2pdf-windows-x86_64-full
             full: true
+            offline: false
+            tectonic_asset: x86_64-pc-windows-msvc.zip
+            pandoc_asset: windows-x86_64.zip
+          - os: windows-latest
+            artifact_name: cp2pdf-windows-x86_64-offline
+            full: true
+            offline: true
             tectonic_asset: x86_64-pc-windows-msvc.zip
             pandoc_asset: windows-x86_64.zip
           - os: macos-latest
             artifact_name: cp2pdf-macos-arm64
             full: false
+            offline: false
           - os: macos-latest
             artifact_name: cp2pdf-macos-arm64-full
             full: true
+            offline: false
+            tectonic_asset: aarch64-apple-darwin.tar.gz
+            pandoc_asset: arm64-macOS.zip
+          - os: macos-latest
+            artifact_name: cp2pdf-macos-arm64-offline
+            full: true
+            offline: true
             tectonic_asset: aarch64-apple-darwin.tar.gz
             pandoc_asset: arm64-macOS.zip
 
@@ -103,17 +127,25 @@ jobs:
           chmod +x ../tools/* || true
           ls -la ../tools
 
+      - name: Pre-warm Tectonic Offline LaTeX Cache (offline build only)
+        if: matrix.offline
+        shell: bash
+        run: |
+          python packaging/prewarm_tectonic_cache.py --tools-dir tools --output tools_cache/tectonic_cache.tar.gz
+
       - name: Build Standalone Binary
         shell: bash
         run: |
-          if [ "${{ matrix.full }}" = "true" ]; then
+          if [ "${{ matrix.offline }}" = "true" ]; then
+            python packaging/build_binary.py --name ${{ matrix.artifact_name }} --tools-dir tools --tectonic-cache tools_cache/tectonic_cache.tar.gz
+          elif [ "${{ matrix.full }}" = "true" ]; then
             python packaging/build_binary.py --name ${{ matrix.artifact_name }} --tools-dir tools
           else
             python packaging/build_binary.py --name ${{ matrix.artifact_name }}
           fi
 
       - name: Test Real PDF Build (full build only)
-        if: matrix.full
+        if: matrix.full && !matrix.offline
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -124,6 +156,50 @@ jobs:
           "$BIN" build samples/sample_repo -o out --format pdf
           test -s out/CP_Template.pdf
           ls -lh out/CP_Template.pdf
+
+      - name: Test Strict Offline PDF + Arabic Build (offline build only)
+        if: matrix.offline
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            BIN="dist/${{ matrix.artifact_name }}.exe"
+          else
+            BIN="dist/${{ matrix.artifact_name }}"
+          fi
+          BINARY_PATH="$BIN" python - <<'PY'
+          import os, subprocess, tempfile
+
+          bin_path = os.path.abspath(os.environ["BINARY_PATH"])
+          with tempfile.TemporaryDirectory() as tmp:
+              iso_cache = os.path.join(tmp, "tectonic_cache")
+              os.makedirs(iso_cache, exist_ok=True)
+              env = os.environ.copy()
+              env["CP2PDF_TECTONIC_OFFLINE"] = "1"
+              env["HOME"] = os.path.join(tmp, "home")
+              env["XDG_CACHE_HOME"] = os.path.join(tmp, "xdg")
+              env["LOCALAPPDATA"] = os.path.join(tmp, "localappdata")
+              env["TECTONIC_CACHE_DIR"] = iso_cache
+
+              out_sample = os.path.join(tmp, "out_sample")
+              subprocess.run([bin_path, "build", "samples/sample_repo", "-o", out_sample, "--format", "pdf"], env=env, check=True)
+              assert os.path.getsize(os.path.join(out_sample, "CP_Template.pdf")) > 0
+
+              ar_repo = os.path.join(tmp, "ar_repo")
+              os.makedirs(ar_repo, exist_ok=True)
+              with open(os.path.join(ar_repo, "ماتجرب.cpp"), "w", encoding="utf-8") as f:
+                  f.write("// خوارزمية البحث الثنائي\nint bs(int x) { return x; }\n")
+              with open(os.path.join(ar_repo, "ملاحظات.md"), "w", encoding="utf-8") as f:
+                  f.write("# ملخص\nنص عربي مع معادلة $O(\\log N)$.\n")
+
+              out_ar = os.path.join(tmp, "out_ar")
+              subprocess.run(
+                  [bin_path, "build", ar_repo, "-o", out_ar, "--format", "pdf", "--title", "مرجع المسابقات"],
+                  env=env,
+                  check=True,
+              )
+              assert os.path.getsize(os.path.join(out_ar, "CP_Template.pdf")) > 0
+              print("Strict offline sample + Arabic PDF verification passed!")
+          PY
 
       - name: Package macOS Binary as Executable Zip
         if: runner.os == 'macOS'
@@ -195,15 +271,18 @@ jobs:
           body: |
             ### Quick Start (Plug & Play)
 
-            Pick **`-full`** if you do not have TeX Live / Pandoc installed (nothing else to install; downloads LaTeX packages on first PDF build).
+            - Pick **`-offline`** for **100% offline / zero-download** use (includes Python, PyQt5, Tectonic, Pandoc, Noto Sans Arabic fonts, and pre-warmed LaTeX packages).
+            - Pick **`-full`** if you want a smaller executable that fetches LaTeX packages once on the first build.
+            - Pick the lite binary if you already have TeX Live and Pandoc installed.
+
             Double-clicking any executable opens the **Desktop Studio GUI** directly; run from a terminal with `tui`, `web`, or `build` for other modes.
 
-            | Platform | Recommended Download | How to Run |
-            |---|---|---|
-            | **Windows** | `cp2pdf-windows-x86_64-full.exe` | Double-click `.exe` |
-            | **macOS (Apple Silicon)** | `cp2pdf-macos-arm64-full.zip` | Unzip and run `cp2pdf-macos-arm64-full` |
-            | **Linux (x86_64)** | `cp2pdf-linux-x86_64-full` | `chmod +x cp2pdf-linux-x86_64-full && ./cp2pdf-linux-x86_64-full` |
-            | **Arch Linux** | `cp2pdf-*-any.pkg.tar.zst` | `sudo pacman -U cp2pdf-*.pkg.tar.zst` |
+            | Platform | Recommended (100% Offline) | Standard Full | How to Run |
+            |---|---|---|---|
+            | **Windows** | `cp2pdf-windows-x86_64-offline.exe` | `cp2pdf-windows-x86_64-full.exe` | Double-click `.exe` |
+            | **macOS (Apple Silicon)** | `cp2pdf-macos-arm64-offline.zip` | `cp2pdf-macos-arm64-full.zip` | Unzip and run executable |
+            | **Linux (x86_64)** | `cp2pdf-linux-x86_64-offline` | `cp2pdf-linux-x86_64-full` | `chmod +x cp2pdf-linux-x86_64-offline && ./cp2pdf-linux-x86_64-offline` |
+            | **Arch Linux** | `cp2pdf-*-any.pkg.tar.zst` | — | `sudo pacman -U cp2pdf-*.pkg.tar.zst` |
           files: |
             release-assets/cp2pdf-*
             release-assets/SHA256SUMS.txt
