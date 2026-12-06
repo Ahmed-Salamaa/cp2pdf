@@ -111,6 +111,10 @@ def _handle_build_cmd(args: argparse.Namespace) -> int:
         profile.project.split_documents = args.split
     if args.engine:
         profile.project.latex_engine = args.engine
+    if args.arabic:
+        profile.typography.arabic_support = args.arabic
+    if args.arabic_font is not None:
+        profile.typography.arabic_font = args.arabic_font
     if args.columns is not None:
         profile.page.columns = int(args.columns)
     if args.font_size:
@@ -202,7 +206,9 @@ def _build_parser(default_host: str = "127.0.0.1", default_port: int = 8000) -> 
     p_build.add_argument("--save-profile", default=None, help="Save resolved profile JSON.")
     p_build.add_argument("--format", choices=["both", "pdf", "tex"], default=None)
     p_build.add_argument("--split", choices=["no", "docs_and_code", "per_top_folder"], default=None)
-    p_build.add_argument("--engine", choices=["pdflatex", "xelatex", "lualatex"], default=None)
+    p_build.add_argument("--engine", choices=["pdflatex", "xelatex", "lualatex", "tectonic"], default=None)
+    p_build.add_argument("--arabic", choices=["auto", "on", "off"], default=None, help="Arabic RTL shaping mode (auto detects Arabic text).")
+    p_build.add_argument("--arabic-font", default=None, help="Custom OpenType Arabic font name (empty uses bundled Noto Sans Arabic).")
     p_build.add_argument("--columns", type=int, default=None)
     p_build.add_argument("--font-size", default=None)
     p_build.add_argument("--orientation", choices=["portrait", "landscape"], default=None)

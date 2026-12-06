@@ -122,6 +122,7 @@ class AppSettings:
     prerender_pages: int
     render_dpi: int
     tex_extra_mem: int
+    tectonic_offline: bool
 
 
 def load_settings(data_dir: Optional[str] = None) -> AppSettings:
@@ -166,6 +167,7 @@ def load_settings(data_dir: Optional[str] = None) -> AppSettings:
         prerender_pages=env_int("CP2PDF_PRERENDER_PAGES", 3, minimum=1),
         render_dpi=env_int("CP2PDF_RENDER_DPI", 125, minimum=72),
         tex_extra_mem=env_int("CP2PDF_TEX_EXTRA_MEM", 20000000, minimum=1000000),
+        tectonic_offline=env_bool("CP2PDF_TECTONIC_OFFLINE", False),
     )
 
 

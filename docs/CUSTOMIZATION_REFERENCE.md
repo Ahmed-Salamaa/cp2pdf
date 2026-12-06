@@ -22,7 +22,7 @@ Every CP2PDF configuration is stored as a portable JSON document matching `Build
 - `target_dir`, `output_dir`, `output_basename`
 - `output_format`: `both` | `pdf` | `tex`
 - `split_documents`: `no` | `docs_and_code` | `per_top_folder`
-- `latex_engine`: `pdflatex` | `xelatex` | `lualatex`
+- `latex_engine`: `pdflatex` | `xelatex` | `lualatex` | `tectonic` (automatically upgrades to a Unicode engine when Arabic text is detected)
 - `compile_passes`: `1–5` (early convergence stops automatically when `.aux`/`.toc`/`.out` stabilize)
 - `sort_order`: `dirs_first_alpha` | `alpha` | `extension` | `custom`
 - `supported_extensions`: default `.cpp, .cc, .cxx, .c, .h, .hpp, .py, .java, .rs, .go, .js, .ts, .sh, .txt, .md, .tex, .pdf`
@@ -47,6 +47,8 @@ Every CP2PDF configuration is stored as a portable JSON document matching `Build
 ### 5. `typography`
 - `font_family`: `Computer Modern (Default)`, `Computer Modern Sans`, `Times`, `Palatino`, `Charter`, `Bookman`, `New Century`, `Utopia`, `Helvetica (Sans)`, `Libertinus`, `Custom System Font (XeLaTeX/LuaLaTeX)`
 - `mono_font_family`, `custom_main_font`, `custom_mono_font`
+- `arabic_support`: `auto` | `on` | `off` (`auto` enables RTL shaping across headings, TOC, Markdown, code comments, and filenames whenever Arabic text is detected)
+- `arabic_font`: optional OpenType Arabic font name (blank uses the bundled Noto Sans Arabic Regular/Bold fonts)
 - `font_size` (`6pt`–`40pt`), `code_font_size` (`tiny` | `scriptsize` | `footnotesize` | `small` | `normalsize`)
 - `line_spacing`, `paragraph_indent`, `paragraph_skip`, `enable_microtype`, `hyperlink_color`
 

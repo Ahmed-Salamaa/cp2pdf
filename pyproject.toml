@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cp2pdf"
-version = "2.1.1"
+version = "2.2.0"
 description = "Competitive Programming Team Reference Document Studio (CLI, TUI, Desktop GUI, and Web App)."
 readme = "README.md"
 requires-python = ">=3.8"
@@ -31,4 +31,5 @@ cp2pdf-web = "cp2pdf.main:run_web_entry"
 include = ["cp2pdf*"]
 
 [tool.setuptools.package-data]
+"cp2pdf" = ["fonts/*"]
 "cp2pdf.web" = ["static/*"]

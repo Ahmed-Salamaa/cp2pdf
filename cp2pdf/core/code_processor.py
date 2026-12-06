@@ -12,9 +12,11 @@ from typing import Tuple
 
 from cp2pdf.core.profile import CodeConfig
 from cp2pdf.core.unicode_utils import (
+    contains_arabic,
     make_ascii_filename,
     sanitize_text_for_pdflatex,
     strip_control_chars,
+    wrap_arabic_runs_for_listings,
 )
 
 _C_COMMENT_RE = re.compile(
@@ -96,6 +98,7 @@ def preprocess_code_file(
     build_dir: str,
     code_cfg: CodeConfig,
     ascii_safe: bool = False,
+    arabic_escape: bool = False,
 ) -> Tuple[str, dict]:
     """
     Create a build-dir copy if stripping options are active, and compute line count + KACTL hash.
@@ -135,6 +138,12 @@ def preprocess_code_file(
     if ascii_safe and (not text.isascii() or not src_path.isascii()):
         text = sanitize_text_for_pdflatex(text, for_listings=True)
         modified = True
+    else:
+        if arabic_escape and contains_arabic(text):
+            text = wrap_arabic_runs_for_listings(text)
+            modified = True
+        if not src_path.isascii():
+            modified = True
 
     meta = {
         "lines": line_count,

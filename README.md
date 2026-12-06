@@ -9,7 +9,7 @@
 
 Turn a folder of competitive programming code and notes into a single PDF team reference document.
 
-It reads C++, C, Python, Java, Rust, Go, Markdown, inline SVG, LaTeX and PDF files, then builds a syntax-highlighted LaTeX document with a table of contents, KACTL verification hashes, and page budget tracking.
+It reads C++, C, Python, Java, Rust, Go, Markdown, inline SVG, LaTeX and PDF files (including Arabic RTL text, code comments, Markdown, and headings via bundled Noto Sans Arabic fonts), then builds a syntax-highlighted LaTeX document with a table of contents, KACTL verification hashes, and page budget tracking.
 
 Use it from the **terminal UI**, **desktop app**, **web app**, or **CLI** — all backed by the same JSON profile.
 
@@ -27,14 +27,15 @@ Use it from the **terminal UI**, **desktop app**, **web app**, or **CLI** — al
 
 ### Prebuilt binaries (easiest)
 
-Download from the [Releases](https://github.com/Ahmed-Salamaa/cp2pdf/releases) page. Each system has two versions:
+Download from the [Releases](https://github.com/Ahmed-Salamaa/cp2pdf/releases) page. Each system has three versions:
 
 | File | What it is | Size |
 |---|---|---|
-| `cp2pdf-<system>-full` | Everything included (Tectonic, Pandoc, Python fallbacks). Nothing else to install. | ~200 MB |
-| `cp2pdf-<system>` | Smaller. Uses TeX Live, Pandoc, librsvg and Poppler from your system `PATH`. | ~80 MB |
+| `cp2pdf-<system>-offline` | **100% offline, zero downloads.** Includes everything in `-full` plus a pre-warmed Tectonic LaTeX package cache and bundled Arabic fonts. | ~160–200 MB |
+| `cp2pdf-<system>-full` | Includes Tectonic, Pandoc, Noto Sans Arabic fonts, and Python fallbacks. Fetches LaTeX packages once on first PDF build, then works offline. | ~105–130 MB |
+| `cp2pdf-<system>` | Smaller. Uses TeX Live, Pandoc, librsvg and Poppler from your system `PATH`. | ~27–64 MB |
 
-Pick **`-full`** if you are not sure. It needs internet the first time you build a PDF so Tectonic can download the LaTeX packages it uses; after that it works offline.
+Pick **`-offline`** if you want an executable that compiles immediately with zero internet access, or **`-full`** for a smaller download. Set `CP2PDF_TECTONIC_OFFLINE=1` to force Tectonic strict cached-only mode (`--only-cached`).
 
 **Plug & play:** Double-clicking a prebuilt executable opens the **Desktop Studio GUI** directly (on macOS, unzip `cp2pdf-macos-arm64-full.zip` first). From a terminal you can also pass `tui`, `web`, or `build` (for example `./cp2pdf-linux-x86_64-full web --open`).
 

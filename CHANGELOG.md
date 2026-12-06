@@ -2,6 +2,12 @@
 
 All notable changes to **CP2PDF** are documented in this file.
 
+## [2.2.0] - 2026-12-07
+
+### Added
+- **Full Arabic RTL Support & Bundled Fonts (`cp2pdf/fonts/`, `cp2pdf/core/`)**: Bundled SIL OFL Noto Sans Arabic Regular/Bold fonts, added `typography.arabic_support` (`auto`/`on`/`off`) and `typography.arabic_font` profile/CLI options (`--arabic`, `--arabic-font`), automatic Unicode TeX engine upgrade (`xelatex`/`lualatex`/`tectonic`), and zero-conflict `\DeclareRobustCommand{\cpAr}` RTL shaping across cover pages, TOC, headings, headers/footers, Markdown, and source code comments (preserving KACTL hashes).
+- **Zero-Download `-offline` Standalone Binaries (`packaging/prewarm_tectonic_cache.py`, `cp2pdf/core/tools.py`, `.github/workflows/release-binaries.yml`)**: Added `cp2pdf-linux-x86_64-offline`, `cp2pdf-windows-x86_64-offline.exe`, and `cp2pdf-macos-arm64-offline.zip` bundling a pre-warmed Tectonic LaTeX package cache (`tectonic_cache.tar.gz`) seeded automatically once on first build, plus `CP2PDF_TECTONIC_OFFLINE=1` (`--only-cached`) strict offline mode verified in CI for both English and Arabic templates.
+
 ## [2.1.1] - 2026-12-07
 
 ### Changed

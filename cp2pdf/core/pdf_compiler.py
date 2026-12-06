@@ -10,7 +10,8 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from cp2pdf.env import env_int, is_dev_mode, resolve_timeout
+from cp2pdf.core import tools
+from cp2pdf.env import env_bool, env_int, is_dev_mode, resolve_timeout
 
 _UNSET = object()
 
@@ -246,7 +247,23 @@ def _compile_with_tectonic(
     pdf_path = os.path.join(work_dir, stem + ".pdf")
     log_path = os.path.join(work_dir, stem + ".log")
 
-    msg = "Running tectonic (first run downloads LaTeX packages)..."
+    cache_dir = tools.ensure_tectonic_cache(progress_callback=progress_callback)
+    strict_offline = env_bool("CP2PDF_TECTONIC_OFFLINE", False)
+    has_bundled_cache = bool(tools.get_bundled_tectonic_cache_archive())
+
+    cmd = ["tectonic", "-X", "compile", "--keep-logs"]
+    if strict_offline:
+        cmd.append("--only-cached")
+    cmd.append(tex_basename)
+
+    proc_env = os.environ.copy()
+    if cache_dir:
+        proc_env["TECTONIC_CACHE_DIR"] = cache_dir
+
+    if strict_offline or has_bundled_cache:
+        msg = "Running tectonic (using bundled offline LaTeX packages)..."
+    else:
+        msg = "Running tectonic (first run downloads LaTeX packages)..."
     if progress_callback:
         progress_callback(msg)
     else:
@@ -254,10 +271,11 @@ def _compile_with_tectonic(
 
     try:
         proc = subprocess.run(
-            ["tectonic", "-X", "compile", "--keep-logs", tex_basename],
+            cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             cwd=work_dir,
+            env=proc_env,
             text=True,
             errors="replace",
             timeout=eff_timeout,
@@ -321,9 +339,19 @@ def compile_pdf(
             errors=[f"{tex_file} not found."],
         )
 
-    allowed_engines = {"pdflatex", "xelatex", "lualatex"}
+    allowed_engines = {"pdflatex", "xelatex", "lualatex", "tectonic"}
     if engine not in allowed_engines:
         engine = "pdflatex"
+
+    if engine == "tectonic":
+        if shutil.which("tectonic"):
+            return _compile_with_tectonic(tex_file, progress_callback, timeout_sec)
+        return CompileOutcome(
+            success=False,
+            pdf_path=None,
+            log_path=None,
+            errors=["TeX engine 'tectonic' is not installed or not in PATH."],
+        )
 
     if not shutil.which(engine):
         if shutil.which("tectonic"):
