@@ -13,6 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pandoc \
     librsvg2-bin \
     poppler-utils \
+    pango1.0-tools \
+    fontconfig \
     texlive-latex-base \
     texlive-latex-recommended \
     texlive-latex-extra \
@@ -28,7 +30,9 @@ COPY cp2pdf ./cp2pdf
 COPY samples ./samples
 
 RUN pip install --no-cache-dir . gunicorn \
-    && mkdir -p /data/cp2pdf_workspaces
+    && mkdir -p /data/cp2pdf_workspaces /usr/local/share/fonts/cp2pdf \
+    && cp /app/cp2pdf/fonts/*.ttf /usr/local/share/fonts/cp2pdf/ \
+    && fc-cache -f
 
 EXPOSE 8000
 

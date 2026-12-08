@@ -69,24 +69,32 @@ def is_unicode_engine_available(engine: str) -> bool:
     if cache_key in _UNICODE_ENGINE_PROBE_CACHE:
         return _UNICODE_ENGINE_PROBE_CACHE[cache_key]
 
-    required = [f"{eng}.fmt", "fontspec.sty"]
+    required: List[Tuple[str, Tuple[str, ...]]] = [
+        (f"{eng}.fmt", ("xetex",) if eng == "xelatex" else ("luahbtex", "luatex")),
+        ("fontspec.sty", ()),
+    ]
     if eng == "lualatex":
-        required.append("luaotfload-main.lua")
+        required.append(("luaotfload-main.lua", ()))
 
     ok = True
-    for target in required:
-        try:
-            proc = subprocess.run(
-                [kpse, target],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-                check=False,
-            )
-            if proc.returncode != 0:
-                ok = False
-                break
-        except Exception:
+    for target, engines in required:
+        found = False
+        probes = [[kpse, f"-engine={e}", target] for e in engines] + [[kpse, target]]
+        for cmd in probes:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    found = True
+                    break
+            except Exception:
+                continue
+        if not found:
             ok = False
             break
 
