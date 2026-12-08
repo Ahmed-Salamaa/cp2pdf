@@ -64,6 +64,7 @@ class StateDB:
                     updated_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_jobs_owner_status ON jobs(owner_hash, status);
+                CREATE INDEX IF NOT EXISTS idx_jobs_project_created ON jobs(project_id, created_at DESC);
 
                 CREATE TABLE IF NOT EXISTS rate_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -225,17 +226,80 @@ class StateDB:
                 ),
             )
 
+    def _row_to_job_dict(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["progress"] = json.loads(d.pop("progress_json"))
+        d["artifacts"] = json.loads(d.pop("artifacts_json"))
+        d["warnings"] = json.loads(d.pop("warnings_json"))
+        d["errors"] = json.loads(d.pop("errors_json"))
+        return d
+
     def get_job_record(self, job_id: str) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
-            if not row:
-                return None
-            d = dict(row)
-            d["progress"] = json.loads(d.pop("progress_json"))
-            d["artifacts"] = json.loads(d.pop("artifacts_json"))
-            d["warnings"] = json.loads(d.pop("warnings_json"))
-            d["errors"] = json.loads(d.pop("errors_json"))
-            return d
+            return self._row_to_job_dict(row) if row else None
+
+    def get_latest_job_for_project(self, project_id: str, owner_hash: str) -> Optional[Dict[str, Any]]:
+        cutoff = time.time() - 1800
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE project_id=? AND owner_hash=?
+                ORDER BY
+                    CASE WHEN status IN ('queued','running') AND updated_at > ? THEN 0 ELSE 1 END,
+                    created_at DESC
+                LIMIT 1
+                """,
+                (project_id, owner_hash, cutoff),
+            ).fetchone()
+            return self._row_to_job_dict(row) if row else None
+
+    def get_active_job_for_project(self, project_id: str, owner_hash: str) -> Optional[Dict[str, Any]]:
+        cutoff = time.time() - 1800
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE project_id=? AND owner_hash=? AND status IN ('queued','running') AND updated_at > ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (project_id, owner_hash, cutoff),
+            ).fetchone()
+            return self._row_to_job_dict(row) if row else None
+
+    def get_latest_active_job_for_owner(self, owner_hash: str) -> Optional[Dict[str, Any]]:
+        cutoff = time.time() - 1800
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE owner_hash=? AND status IN ('queued','running') AND updated_at > ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (owner_hash, cutoff),
+            ).fetchone()
+            return self._row_to_job_dict(row) if row else None
+
+    def get_queue_position(self, job_id: str) -> int:
+        cutoff = time.time() - 1800
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT status, created_at, updated_at FROM jobs WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            if not row or row["status"] != "queued" or float(row["updated_at"] or 0.0) <= cutoff:
+                return 0
+            cnt_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM jobs
+                WHERE status='queued' AND updated_at > ? AND created_at <= ?
+                """,
+                (cutoff, row["created_at"]),
+            ).fetchone()
+            return int(cnt_row["cnt"]) if cnt_row else 1
 
     def count_active_jobs_for_owner(self, owner_hash: str) -> int:
         cutoff = time.time() - 1800  # ignore zombie jobs older than 30m

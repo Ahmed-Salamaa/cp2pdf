@@ -82,13 +82,17 @@ body.in-studio .toolchain-bar {
   align-items: center;
   gap: 6px;
   flex-wrap: nowrap;
+  min-width: 0;
 }
 .topbar .btn, .topbar select {
   padding: 5px 9px;
   font-size: 12.5px;
 }
-.workspace-select {
-  max-width: 170px;
+.workspace-select, #preset-select {
+  max-width: 155px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .brand-btn {
   display: inline-flex;
@@ -194,6 +198,7 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   gap: 32px;
   align-items: start;
 }
+.hero-copy { min-width: 0; }
 .hero-copy h1 {
   margin: 0 0 14px;
   font-size: clamp(2rem, 3.6vw, 3.1rem);
@@ -254,10 +259,11 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
 }
 .specimen-cols {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 .spec-col {
+  min-width: 0;
   border-right: 1px solid #E5E7EB;
   padding-right: 8px;
 }
@@ -269,6 +275,7 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   border-bottom: 1px solid #D8D5CE;
 }
 .spec-box {
+  min-width: 0;
   border: 1px solid #141413;
   margin-bottom: 6px;
 }
@@ -297,6 +304,8 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   font-family: var(--mono);
   font-size: 8.5px;
   line-height: 1.3;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   overflow-x: hidden;
 }
 .spec-text p { margin: 4px 0; font-size: 9.5px; line-height: 1.35; }
@@ -321,12 +330,14 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: 4px;
+  min-width: 0;
 }
+.preset-card > div { min-width: 0; }
 .preset-card h3 { margin: 0 0 4px; font-size: 15px; }
 .preset-card p { margin: 0; font-size: 12.5px; color: var(--ink-muted); }
 .studio {
   display: grid;
-  grid-template-columns: 296px minmax(420px, 1.15fr) minmax(380px, 1fr);
+  grid-template-columns: minmax(240px, 280px) minmax(360px, 1.15fr) minmax(340px, 1fr);
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -334,7 +345,9 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
 .pane {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   border-right: 1px solid var(--border);
   background: var(--bg-surface);
 }
@@ -347,13 +360,20 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-muted);
+  flex-wrap: wrap;
 }
-.pane-header h2 { margin: 0; font-size: 14px; font-weight: 700; }
-.pane-actions { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+.pane-header h2 { margin: 0; font-size: 14px; font-weight: 700; white-space: nowrap; flex-shrink: 0; }
+.pane-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+#artifact-select {
+  max-width: 140px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .pane-left .pane-actions .btn-xs { padding: 3px 6px; font-size: 11.5px; }
 .tree-toolbar { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--border); }
-.tree-toolbar input { width: 100%; }
-.tree-btn-row { display: flex; gap: 3px; flex-wrap: nowrap; }
+.tree-toolbar input { width: 100%; min-width: 0; }
+.tree-btn-row { display: flex; gap: 3px; flex-wrap: wrap; }
 .tree-btn-row .btn-xs { padding: 3px 6px; font-size: 11.5px; }
 .tree-fold {
   width: 14px;
@@ -388,8 +408,8 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
 }
 .tree-row:hover { background: var(--bg-muted); }
 .tree-row.active { background: var(--focus); color: #FFFFFF; }
-.tree-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-badge { font-family: var(--mono); font-size: 10px; opacity: 0.75; }
+.tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-badge { font-family: var(--mono); font-size: 10px; opacity: 0.75; flex-shrink: 0; max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stage-tabs {
   display: flex;
   border-bottom: 1px solid var(--border);
@@ -406,7 +426,7 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   cursor: pointer;
 }
 .stage-tab.active { background: var(--bg-surface); color: var(--ink); }
-.stage-panel { display: none; flex: 1; flex-direction: column; min-height: 0; }
+.stage-panel { display: none; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .stage-panel.active { display: flex; }
 
 .blueprint-strip {
@@ -418,7 +438,7 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   background: var(--bg-muted);
   border-bottom: 1px solid var(--border);
 }
-.blueprint-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
+.blueprint-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; min-width: 0; }
 .blueprint-meta span { color: var(--ink-muted); font-size: 11.5px; }
 .blueprint-svg { width: 136px; height: 74px; flex-shrink: 0; }
 
@@ -463,35 +483,56 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .field-row {
   display: grid;
-  grid-template-columns: 185px 1fr;
+  grid-template-columns: minmax(120px, 175px) minmax(0, 1fr);
   gap: 10px;
   align-items: start;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--bg-muted);
 }
-.field-label { font-size: 12.5px; font-weight: 600; padding-top: 5px; }
-.field-help { display: block; font-weight: 400; font-size: 11px; color: var(--ink-muted); margin-top: 2px; }
-.field-control { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  padding-top: 5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.field-help {
+  display: block;
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.field-control { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .field-control input[type="text"],
 .field-control input[type="number"],
 .field-control select,
-.field-control textarea { width: 100%; }
+.field-control textarea { width: 100%; min-width: 0; max-width: 100%; }
 .field-control textarea { font-family: var(--mono); font-size: 12px; min-height: 76px; }
-.color-pair { display: flex; align-items: center; gap: 8px; width: 100%; }
-.color-pair input[type="color"] { width: 38px; height: 30px; padding: 1px; border: 1px solid var(--border); border-radius: 3px; cursor: pointer; }
-.override-bar { padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--bg-muted); }
-.override-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }
-.override-actions { display: flex; gap: 6px; }
+.color-pair { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.color-pair input[type="color"] { width: 38px; height: 30px; padding: 1px; border: 1px solid var(--border); border-radius: 3px; cursor: pointer; flex-shrink: 0; }
+.color-pair input[type="text"] { flex: 1; min-width: 0; width: auto; }
+.override-bar { padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--bg-muted); min-width: 0; overflow: hidden; }
+.override-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; min-width: 0; }
+#editor-file-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.override-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .override-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px 10px;
   font-size: 11.5px;
 }
-.override-grid label { display: flex; flex-direction: column; gap: 2px; font-weight: 600; }
+.override-grid label { display: flex; flex-direction: column; gap: 2px; font-weight: 600; min-width: 0; }
+.override-grid input[type="text"] { width: 100%; min-width: 0; }
 .override-grid label.chk-inline { flex-direction: row; align-items: center; gap: 6px; padding-top: 4px; }
 .code-editor {
   flex: 1;
@@ -515,6 +556,8 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
 }
 .tex-preview {
   flex: 1;
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
   padding: 12px;
   overflow: auto;
@@ -532,6 +575,11 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
 }
 .build-status-text {
   margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   font-family: var(--mono);
   color: var(--ink-muted);
@@ -575,6 +623,8 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
 .console-drawer {
   border-top: 1px solid var(--border);
   background: var(--bg-surface);
+  min-width: 0;
+  overflow: hidden;
 }
 .console-drawer summary {
   padding: 6px 12px;
@@ -588,6 +638,9 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   padding: 8px 12px;
   max-height: 150px;
   overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--ink-muted);
@@ -598,8 +651,11 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   background: var(--bg-surface);
   color: var(--ink);
   padding: 18px;
-  min-width: 320px;
+  width: min(460px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  min-width: 0;
 }
+.modal input { width: 100%; min-width: 0; }
 .modal h3 { margin: 0 0 12px; }
 .modal label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
@@ -608,6 +664,8 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
   position: fixed;
   bottom: 18px;
   right: 18px;
+  max-width: min(440px, calc(100vw - 36px));
+  overflow-wrap: anywhere;
   padding: 9px 14px;
   border-radius: 4px;
   background: var(--ink);
@@ -647,6 +705,10 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
 }
 .landing-footer a:hover { text-decoration: underline; }
 
+@media (max-width: 1320px) {
+  .topbar, .topbar-studio-controls { flex-wrap: wrap; }
+}
+
 @media (max-width: 1080px) {
   body.in-studio { height: auto; overflow: auto; }
   .topbar, .topbar-left, .topbar-right, .topbar-studio-controls { flex-wrap: wrap; }
@@ -658,4 +720,10 @@ input[type="text"], input[type="number"], input[type="search"], select, textarea
     overflow: visible;
   }
   .pane { border-right: none; border-bottom: 1px solid var(--border); min-height: 420px; }
+}
+
+@media (max-width: 640px) {
+  .field-row, .override-grid {
+    grid-template-columns: 1fr;
+  }
 }

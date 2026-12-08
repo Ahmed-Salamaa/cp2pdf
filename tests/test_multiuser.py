@@ -3,6 +3,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -10,7 +12,7 @@ import yaml
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from cp2pdf.core.pipeline import _resolve_mode_timeouts
+from cp2pdf.core.pipeline import BuildResult, _resolve_mode_timeouts
 from cp2pdf.core.tex_builder import sanitize_untrusted_tex
 from cp2pdf.env import load_dotenv, load_settings, resolve_timeout
 from cp2pdf.web.app import create_app
@@ -409,6 +411,127 @@ class TestMultiUserWeb(unittest.TestCase):
         render_keys = {entry["key"] for entry in render_cfg["services"][0]["envVars"]}
         for dup in ("CP2PDF_WEB_COMPILE_TIMEOUT_SEC", "CP2PDF_MAX_UPLOAD_MB", "CP2PDF_RETENTION_HOURS"):
             self.assertNotIn(dup, render_keys)
+
+    def test_build_resume_deduplication_and_serialized_queue(self):
+        with mock.patch.dict(os.environ, {"CP2PDF_BUILD_THREADS": "1", "CP2PDF_MAX_ACTIVE_BUILDS_PER_USER": "1"}):
+            with tempfile.TemporaryDirectory() as td:
+                app = create_app(data_dir=td)
+                try:
+                    sid_a = "resume_user_alpha"
+                    sid_b = "resume_user_bravo"
+
+                    st_a, _, body_a = _call_wsgi(
+                        app, "POST", "/api/projects",
+                        body=json.dumps({"mode": "empty", "preset": "default"}).encode("utf-8"),
+                        content_type="application/json", session_id=sid_a,
+                    )
+                    self.assertTrue(st_a.startswith("201"), body_a)
+                    pid_a = json.loads(body_a.decode())["project_id"]
+
+                    st_b, _, body_b = _call_wsgi(
+                        app, "POST", "/api/projects",
+                        body=json.dumps({"mode": "empty", "preset": "default"}).encode("utf-8"),
+                        content_type="application/json", session_id=sid_b,
+                    )
+                    self.assertTrue(st_b.startswith("201"), body_b)
+                    pid_b = json.loads(body_b.decode())["project_id"]
+
+                    started_a = threading.Event()
+                    release_a = threading.Event()
+                    timeline = []
+                    tl_lock = threading.Lock()
+
+                    def fake_pipeline(profile, progress_callback=None, **_kwargs):
+                        t0 = time.monotonic()
+                        is_a = pid_a in profile.project.target_dir
+                        if is_a:
+                            started_a.set()
+                            release_a.wait(timeout=5.0)
+                        else:
+                            time.sleep(0.05)
+                        t1 = time.monotonic()
+                        with tl_lock:
+                            timeline.append((profile.project.target_dir, t0, t1))
+                        return BuildResult(success=True, total_pages=1, total_files=1, total_lines=3, duration_seconds=0.1, log_text="ok")
+
+                    with mock.patch("cp2pdf.web.storage.run_build_pipeline", side_effect=fake_pipeline):
+                        st_b1, _, jb_a = _call_wsgi(
+                            app, "POST", f"/api/projects/{pid_a}/build",
+                            body=b"{}", content_type="application/json", session_id=sid_a,
+                        )
+                        self.assertTrue(st_b1.startswith("202"), jb_a)
+                        job_a_id = json.loads(jb_a.decode())["job_id"]
+                        self.assertTrue(started_a.wait(timeout=3.0))
+
+                        # Reopening project/session exposes active build metadata
+                        st_p, _, p_raw = _call_wsgi(app, "GET", f"/api/projects/{pid_a}", session_id=sid_a)
+                        self.assertTrue(st_p.startswith("200"))
+                        proj_a = json.loads(p_raw.decode())
+                        self.assertIsNotNone(proj_a["latest_job"])
+                        self.assertEqual(proj_a["latest_job"]["job_id"], job_a_id)
+                        self.assertIn(proj_a["latest_job"]["status"], ("queued", "running"))
+                        self.assertIn("created_at", proj_a["latest_job"])
+                        self.assertIn("server_time", proj_a["latest_job"])
+
+                        st_l, _, l_raw = _call_wsgi(app, "GET", "/api/projects", session_id=sid_a)
+                        self.assertTrue(st_l.startswith("200"))
+                        list_a = json.loads(l_raw.decode())
+                        self.assertIsNotNone(list_a["active_job"])
+                        self.assertEqual(list_a["active_job"]["job_id"], job_a_id)
+
+                        st_lj, _, lj_raw = _call_wsgi(app, "GET", f"/api/projects/{pid_a}/jobs/latest", session_id=sid_a)
+                        self.assertTrue(st_lj.startswith("200"))
+                        self.assertEqual(json.loads(lj_raw.decode())["job"]["job_id"], job_a_id)
+
+                        # Duplicate build on same workspace returns 429 with active_job_id
+                        st_dup, _, dup_raw = _call_wsgi(
+                            app, "POST", f"/api/projects/{pid_a}/build",
+                            body=b"{}", content_type="application/json", session_id=sid_a,
+                        )
+                        self.assertTrue(st_dup.startswith("429"), dup_raw)
+                        self.assertEqual(json.loads(dup_raw.decode())["active_job_id"], job_a_id)
+
+                        # Second user's build queues behind the active slot without running simultaneously
+                        st_b2, _, jb_b = _call_wsgi(
+                            app, "POST", f"/api/projects/{pid_b}/build",
+                            body=b"{}", content_type="application/json", session_id=sid_b,
+                        )
+                        self.assertTrue(st_b2.startswith("202"), jb_b)
+                        job_b_id = json.loads(jb_b.decode())["job_id"]
+
+                        queued_seen = False
+                        for _ in range(30):
+                            _, _, jb_poll = _call_wsgi(app, "GET", f"/api/jobs/{job_b_id}", session_id=sid_b)
+                            jb_data = json.loads(jb_poll.decode())
+                            if jb_data["status"] == "queued" and any("Waiting in build queue" in p for p in jb_data["progress"]):
+                                self.assertGreaterEqual(jb_data["queue_position"], 1)
+                                queued_seen = True
+                                break
+                            time.sleep(0.05)
+                        self.assertTrue(queued_seen)
+                        self.assertEqual(len(timeline), 0)
+
+                        release_a.set()
+
+                        for jid, sid in ((job_a_id, sid_a), (job_b_id, sid_b)):
+                            done = False
+                            for _ in range(80):
+                                _, _, jr = _call_wsgi(app, "GET", f"/api/jobs/{jid}", session_id=sid)
+                                if json.loads(jr.decode())["status"] == "completed":
+                                    done = True
+                                    break
+                                time.sleep(0.05)
+                            self.assertTrue(done, f"Job {jid} did not complete")
+
+                    self.assertEqual(len(timeline), 2)
+                    self.assertGreaterEqual(timeline[1][1], timeline[0][2])
+
+                    _, _, l_after = _call_wsgi(app, "GET", "/api/projects", session_id=sid_a)
+                    self.assertIsNone(json.loads(l_after.decode())["active_job"])
+                    _, _, p_after = _call_wsgi(app, "GET", f"/api/projects/{pid_a}", session_id=sid_a)
+                    self.assertEqual(json.loads(p_after.decode())["latest_job"]["status"], "completed")
+                finally:
+                    app.manager.close()
 
 
 if __name__ == "__main__":

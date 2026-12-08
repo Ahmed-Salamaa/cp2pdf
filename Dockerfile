@@ -36,4 +36,4 @@ RUN pip install --no-cache-dir . gunicorn \
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT:-8000} --workers 2 --threads 4 --timeout 360 cp2pdf.web.wsgi:app"]
+CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT:-8000} --workers ${CP2PDF_WEB_WORKERS:-1} --threads ${CP2PDF_WEB_THREADS:-8} --timeout 360 cp2pdf.web.wsgi:app"]

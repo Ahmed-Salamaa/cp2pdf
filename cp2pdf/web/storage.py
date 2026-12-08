@@ -14,7 +14,13 @@ import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 
 from cp2pdf.core import tools
 from cp2pdf.core.github_fetcher import fetch_github_repo
@@ -36,9 +42,78 @@ class PathSecurityError(ValueError):
 class RateLimitError(Exception):
     """Raised when a user or IP exceeds rate or concurrency limits."""
 
-    def __init__(self, message: str, retry_after: int = 10):
+    def __init__(self, message: str, retry_after: int = 10, active_job_id: Optional[str] = None):
         super().__init__(message)
         self.retry_after = retry_after
+        self.active_job_id = active_job_id
+
+
+class _BuildSlotPool:
+    """Thread- and process-safe bounded build slot pool to serialize heavy TeX compilations."""
+
+    def __init__(self, lock_dir: str, max_slots: int = 1):
+        self._lock_dir = lock_dir
+        self._max_slots = max(1, int(max_slots))
+        self._sem = threading.Semaphore(self._max_slots)
+        self._active_lock = threading.Lock()
+        self._active_count = 0
+
+    def is_busy(self) -> bool:
+        with self._active_lock:
+            if self._active_count >= self._max_slots:
+                return True
+        if fcntl is None:
+            return False
+        os.makedirs(self._lock_dir, exist_ok=True)
+        for i in range(self._max_slots):
+            path = os.path.join(self._lock_dir, f"slot-{i}.lock")
+            try:
+                with open(path, "a+", encoding="utf-8") as fh:
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    return False
+            except OSError:
+                return False
+        return True
+
+    @contextmanager
+    def acquire(self) -> Iterator[None]:
+        self._sem.acquire()
+        with self._active_lock:
+            self._active_count += 1
+        lock_fh = None
+        try:
+            if fcntl is not None:
+                os.makedirs(self._lock_dir, exist_ok=True)
+                while lock_fh is None:
+                    for i in range(self._max_slots):
+                        path = os.path.join(self._lock_dir, f"slot-{i}.lock")
+                        fh = open(path, "a+", encoding="utf-8")
+                        try:
+                            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            lock_fh = fh
+                            break
+                        except BlockingIOError:
+                            fh.close()
+                    if lock_fh is None:
+                        time.sleep(0.15)
+            yield
+        finally:
+            if lock_fh is not None:
+                try:
+                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    lock_fh.close()
+                except OSError:
+                    pass
+            with self._active_lock:
+                self._active_count = max(0, self._active_count - 1)
+            self._sem.release()
 
 
 def safe_resolve_project_path(project_root: str, rel_path: str) -> str:
@@ -120,7 +195,8 @@ class WorkspaceManager:
         build_threads = cfg.build_threads
 
         self.db = StateDB(os.path.join(self.data_dir, "state.sqlite3"))
-        self._build_executor = ThreadPoolExecutor(max_workers=build_threads)
+        self._build_slots = _BuildSlotPool(os.path.join(self.data_dir, ".build_slots"), max_slots=build_threads)
+        self._build_executor = ThreadPoolExecutor(max_workers=max(2, build_threads))
         self._render_executor = ThreadPoolExecutor(max_workers=2)
         self._maint_lock = threading.Lock()
         self._last_maintenance_ts = time.monotonic()
@@ -392,11 +468,13 @@ class WorkspaceManager:
         profile = self._resolve_project_profile(project_id, meta, raw_profile=raw_profile)
         tree = scan_directory(rdir, profile=profile)
         selected = flatten_selected_files(tree)
+        latest_rec = self.db.get_latest_job_for_project(project_id, owner_hash)
         out = {
             "project_id": project_id,
             "tree": serialize_tree(tree, rdir),
             "profile": profile.to_dict(),
             "selected_count": len(selected),
+            "latest_job": self._format_job_public(latest_rec) if latest_rec else None,
         }
         if meta.get("source_repo"):
             out["source_repo"] = meta["source_repo"]
@@ -537,10 +615,20 @@ class WorkspaceManager:
                 retry_after=retry_after,
             )
 
+        existing_proj_job = self.db.get_active_job_for_project(project_id, owner_hash)
+        if existing_proj_job:
+            raise RateLimitError(
+                "A build is already running for this workspace.",
+                retry_after=3,
+                active_job_id=existing_proj_job["job_id"],
+            )
+
         if self.db.count_active_jobs_for_owner(owner_hash) >= self.max_active_builds_per_user:
+            active_owner_job = self.db.get_latest_active_job_for_owner(owner_hash)
             raise RateLimitError(
                 f"Maximum concurrent builds ({self.max_active_builds_per_user}) already running for your session.",
                 retry_after=3,
+                active_job_id=active_owner_job["job_id"] if active_owner_job else None,
             )
 
         job_id = secrets.token_urlsafe(9)
@@ -573,63 +661,88 @@ class WorkspaceManager:
         ]
 
         def _execute() -> None:
-            self.db.set_job_running(job_id)
+            try:
+                if self._build_slots.is_busy():
+                    self.db.append_job_progress(
+                        job_id,
+                        "Waiting in build queue for an active compilation to finish...",
+                    )
+                with self._build_slots.acquire():
+                    self.db.set_job_running(job_id)
 
-            res: BuildResult = run_build_pipeline(
-                profile,
-                progress_callback=lambda msg: self.db.append_job_progress(
-                    job_id, redact_server_paths(msg, redact_pairs)
-                ),
-                safe_mode=True,
-                aux_cache_dir=aux_cache_dir,
-                is_web=True,
-            )
-            art_list: List[Dict[str, Any]] = []
-            has_pdftoppm = tools.can_render_pages()
-            for idx, art in enumerate(res.artifacts):
-                art_id = f"a{idx}"
-                has_pdf = bool(art.pdf_path and os.path.exists(art.pdf_path))
-                art_list.append({
-                    "id": art_id,
-                    "label": art.label,
-                    "has_pdf": has_pdf,
-                    "has_tex": bool(art.tex_path and os.path.exists(art.tex_path)),
-                    "pdf_name": os.path.basename(art.pdf_path) if art.pdf_path else None,
-                    "tex_name": os.path.basename(art.tex_path) if art.tex_path else None,
-                    "pdf_path": art.pdf_path,
-                    "tex_path": art.tex_path,
-                    "page_count": art.page_count,
-                    "errors": [redact_server_paths(e, redact_pairs) for e in art.errors],
-                })
-                if has_pdf and has_pdftoppm and art.page_count >= 1:
-                    art_pdir = os.path.join(pages_dir, art_id)
-                    try:
-                        self._render_single_page(art.pdf_path, art_pdir, 1)
-                        if art.page_count > 1 and self.prerender_pages > 1:
-                            self._render_executor.submit(
-                                self._batch_render_remaining, art.pdf_path, art_pdir, art.page_count
-                            )
-                    except Exception:
-                        pass
+                    res: BuildResult = run_build_pipeline(
+                        profile,
+                        progress_callback=lambda msg: self.db.append_job_progress(
+                            job_id, redact_server_paths(msg, redact_pairs)
+                        ),
+                        safe_mode=True,
+                        aux_cache_dir=aux_cache_dir,
+                        is_web=True,
+                    )
+                    art_list: List[Dict[str, Any]] = []
+                    has_pdftoppm = tools.can_render_pages()
+                    for idx, art in enumerate(res.artifacts):
+                        art_id = f"a{idx}"
+                        has_pdf = bool(art.pdf_path and os.path.exists(art.pdf_path))
+                        art_list.append({
+                            "id": art_id,
+                            "label": art.label,
+                            "has_pdf": has_pdf,
+                            "has_tex": bool(art.tex_path and os.path.exists(art.tex_path)),
+                            "pdf_name": os.path.basename(art.pdf_path) if art.pdf_path else None,
+                            "tex_name": os.path.basename(art.tex_path) if art.tex_path else None,
+                            "pdf_path": art.pdf_path,
+                            "tex_path": art.tex_path,
+                            "page_count": art.page_count,
+                            "errors": [redact_server_paths(e, redact_pairs) for e in art.errors],
+                        })
+                        if has_pdf and has_pdftoppm and art.page_count >= 1:
+                            art_pdir = os.path.join(pages_dir, art_id)
+                            try:
+                                self._render_single_page(art.pdf_path, art_pdir, 1)
+                                if art.page_count > 1 and self.prerender_pages > 1:
+                                    self._render_executor.submit(
+                                        self._batch_render_remaining, art.pdf_path, art_pdir, art.page_count
+                                    )
+                            except Exception:
+                                pass
 
-            self.db.complete_job(
-                job_id=job_id,
-                status="completed" if res.success else "failed",
-                artifacts=art_list,
-                total_pages=res.total_pages,
-                total_files=res.total_files,
-                total_lines=res.total_lines,
-                duration_seconds=res.duration_seconds,
-                warnings=[redact_server_paths(w, redact_pairs) for w in res.warnings],
-                errors=[redact_server_paths(e, redact_pairs) for e in res.errors],
-                compile_log=redact_server_paths(res.log_text, redact_pairs),
-            )
-            self.db.touch_project(
-                project_id,
-                title=profile.cover.cover_title,
-                size_bytes=_dir_size_bytes(self._project_dir(project_id)),
-            )
-            self.run_maintenance()
+                    self.db.complete_job(
+                        job_id=job_id,
+                        status="completed" if res.success else "failed",
+                        artifacts=art_list,
+                        total_pages=res.total_pages,
+                        total_files=res.total_files,
+                        total_lines=res.total_lines,
+                        duration_seconds=res.duration_seconds,
+                        warnings=[redact_server_paths(w, redact_pairs) for w in res.warnings],
+                        errors=[redact_server_paths(e, redact_pairs) for e in res.errors],
+                        compile_log=redact_server_paths(res.log_text, redact_pairs),
+                    )
+                    self.db.touch_project(
+                        project_id,
+                        title=profile.cover.cover_title,
+                        size_bytes=_dir_size_bytes(self._project_dir(project_id)),
+                    )
+            except Exception as exc:
+                err_msg = redact_server_paths(str(exc) or type(exc).__name__, redact_pairs)
+                self.db.complete_job(
+                    job_id=job_id,
+                    status="failed",
+                    artifacts=[],
+                    total_pages=0,
+                    total_files=0,
+                    total_lines=0,
+                    duration_seconds=0.0,
+                    warnings=[],
+                    errors=[err_msg],
+                    compile_log=err_msg,
+                )
+            finally:
+                try:
+                    self.run_maintenance()
+                except Exception:
+                    pass
 
         if wait:
             _execute()
@@ -638,8 +751,7 @@ class WorkspaceManager:
 
         return self.get_job_public(job_id, owner_hash=owner_hash)
 
-    def get_job_public(self, job_id: str, owner_hash: str) -> Dict[str, Any]:
-        rec = self._assert_job_access(job_id, owner_hash)
+    def _format_job_public(self, rec: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "job_id": rec["job_id"],
             "project_id": rec["project_id"],
@@ -665,7 +777,28 @@ class WorkspaceManager:
             "warnings": rec["warnings"],
             "errors": rec["errors"],
             "compile_log": rec["compile_log"],
+            "created_at": rec["created_at"],
+            "updated_at": rec["updated_at"],
+            "server_time": time.time(),
+            "queue_position": self.db.get_queue_position(rec["job_id"]) if rec["status"] == "queued" else 0,
         }
+
+    def get_job_public(self, job_id: str, owner_hash: str) -> Dict[str, Any]:
+        rec = self._assert_job_access(job_id, owner_hash)
+        return self._format_job_public(rec)
+
+    def get_latest_job_public(self, project_id: str, owner_hash: str) -> Optional[Dict[str, Any]]:
+        self._assert_project_access(project_id, owner_hash)
+        rec = self.db.get_latest_job_for_project(project_id, owner_hash)
+        return self._format_job_public(rec) if rec else None
+
+    def get_latest_active_job_public(self, owner_hash: str) -> Optional[Dict[str, Any]]:
+        rec = self.db.get_latest_active_job_for_owner(owner_hash)
+        if not rec:
+            return None
+        if not os.path.isdir(os.path.join(self.projects_dir, rec["project_id"])):
+            return None
+        return self._format_job_public(rec)
 
     def render_page_png(self, job_id: str, owner_hash: str, artifact_id: str, page_num: int) -> str:
         rec = self._assert_job_access(job_id, owner_hash)

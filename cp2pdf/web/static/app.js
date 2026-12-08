@@ -29,6 +29,7 @@
     savedStyle: "cp2pdf.savedStyle",
     workspaceProfiles: "cp2pdf.workspaceProfiles",
     lastProjectId: "cp2pdf.lastProjectId",
+    lastView: "cp2pdf.lastView",
   };
   const STYLE_SECTIONS = [
     "cover", "toc", "page", "typography", "sections", "header_footer", "code", "content",
@@ -133,7 +134,10 @@
     const ctype = res.headers.get("content-type") || "";
     const data = ctype.includes("application/json") ? await res.json() : null;
     if (!res.ok) {
-      throw new Error((data && data.error) || `Request failed (${res.status})`);
+      const err = new Error((data && data.error) || `Request failed (${res.status})`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
     return data;
   }
@@ -145,6 +149,10 @@
     $("studio-view").classList.toggle("hidden", !isStudio);
     $("studio-topbar-controls").classList.toggle("hidden", !isStudio);
     $("btn-switch-studio").textContent = isStudio ? "Overview" : "Studio";
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.lastView, isStudio ? "studio" : "landing");
+    } catch (_e) {
+    }
   }
 
   async function init() {
@@ -198,7 +206,7 @@
     }
 
     wireEvents();
-    await refreshWorkspaceList();
+    const projListData = await refreshWorkspaceList();
     if (window.location.hash === "#studio") {
       await createProject({ mode: "demo", preset: "icpc_world_finals" }, { explicitPreset: true });
     } else if (window.location.hash.startsWith("#project=")) {
@@ -212,6 +220,31 @@
         } catch (err) {
           window.location.hash = "";
           showToast("Workspace files expired on server; your browser styles remain saved.");
+        }
+      }
+    } else {
+      let resumePid = null;
+      if (projListData && projListData.active_job && projListData.active_job.project_id) {
+        resumePid = projListData.active_job.project_id;
+      } else {
+        try {
+          if (window.localStorage.getItem(STORAGE_KEYS.lastView) === "studio") {
+            const lastPid = window.localStorage.getItem(STORAGE_KEYS.lastProjectId);
+            const projs = (projListData && projListData.projects) || [];
+            if (lastPid && projs.some((p) => p.project_id === lastPid)) {
+              resumePid = lastPid;
+            }
+          }
+        } catch (_e) {
+        }
+      }
+      if (resumePid) {
+        try {
+          const proj = await api(`/api/projects/${encodeURIComponent(resumePid)}`);
+          applyProjectPayload(proj, true);
+          setView("studio");
+          prefetchProjectFiles(proj.project_id, proj.tree);
+        } catch (_err) {
         }
       }
     }
@@ -238,10 +271,30 @@
         showToast(err.message);
       }
     });
-    $("btn-switch-studio").addEventListener("click", () => {
+    $("btn-switch-studio").addEventListener("click", async () => {
       if ($("studio-view").classList.contains("hidden")) {
-        if (state.projectId) setView("studio");
-        else createProject({ mode: "demo", preset: "default" });
+        if (state.projectId) {
+          setView("studio");
+          return;
+        }
+        const opts = Array.from($("workspace-select").options).map((o) => o.value).filter(Boolean);
+        let lastPid = null;
+        try {
+          lastPid = window.localStorage.getItem(STORAGE_KEYS.lastProjectId);
+        } catch (_e) {
+        }
+        const targetPid = (lastPid && opts.includes(lastPid)) ? lastPid : opts[0];
+        if (targetPid) {
+          try {
+            const proj = await api(`/api/projects/${encodeURIComponent(targetPid)}`);
+            applyProjectPayload(proj, true);
+            setView("studio");
+            prefetchProjectFiles(proj.project_id, proj.tree);
+            return;
+          } catch (_err) {
+          }
+        }
+        await createProject({ mode: "demo", preset: "default" });
       } else {
         setView("landing");
       }
@@ -444,6 +497,12 @@
       state.zoomPct = Math.min(200, state.zoomPct + 15);
       $("pdf-page-img").style.width = `${state.zoomPct}%`;
     });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.job && (state.job.status === "queued" || state.job.status === "running")) {
+        pollJob(state.job.job_id, 0, true);
+      }
+    });
   }
 
   async function createProject(bodyObj, opts = {}) {
@@ -552,7 +611,9 @@
         if (item.project_id === state.projectId) opt.selected = true;
         sel.appendChild(opt);
       }
+      return data;
     } catch (_e) {
+      return null;
     }
   }
 
@@ -586,7 +647,14 @@
     renderSchemaForm();
     scheduleBlueprint();
     renderFileTree();
-    updateBudgetPill(null);
+    if (clearCache) {
+      resetBuildView();
+      if (proj.latest_job) {
+        restoreProjectJob(proj.latest_job, true);
+      }
+    } else if (!state.job) {
+      updateBudgetPill(null);
+    }
   }
 
   function prefetchProjectFiles(projectId, treeRoot) {
@@ -924,7 +992,8 @@
       if (node.rel_path) {
         const row = document.createElement("div");
         row.className = `tree-row ${state.activeFileRel === node.rel_path ? "active" : ""}`;
-        row.style.paddingLeft = `${6 + depth * 14}px`;
+        row.style.paddingLeft = `${6 + Math.min(depth, 8) * 12}px`;
+        row.title = node.rel_path;
 
         const chk = document.createElement("input");
         chk.type = "checkbox";
@@ -1066,6 +1135,7 @@
     $("ov-page-break").checked = Boolean(ov.page_break_before);
     $("ov-col-break").checked = Boolean(ov.column_break_before);
     $("editor-file-label").textContent = relPath;
+    $("editor-file-label").title = relPath || "";
     $("btn-delete-file").disabled = !relPath;
     if (isDir) {
       $("code-editor").value = "// Folder selected — customize heading title or break rules above.";
@@ -1180,6 +1250,89 @@
     }
   }
 
+  function setBuildStatusText(text) {
+    const el = $("build-status-text");
+    if (!el) return;
+    el.textContent = text;
+    el.title = text;
+  }
+
+  function renderCompileLog(job, autoScroll) {
+    const logEl = $("compile-log");
+    if (!logEl || !job) return;
+    const logParts = [...(job.progress || [])];
+    if (job.compile_log) logParts.push("\n" + job.compile_log);
+    logEl.textContent = logParts.join("\n");
+    if (autoScroll) {
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+
+  function resetBuildView() {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+    clearInterval(state.elapsedTimer);
+    state.elapsedTimer = null;
+    state.job = null;
+    state.activeArtifactIdx = 0;
+    state.activePage = 1;
+    $("btn-compile-pdf").disabled = false;
+    $("dl-pdf").classList.add("disabled");
+    $("dl-pdf").removeAttribute("href");
+    $("dl-tex").classList.add("disabled");
+    $("dl-tex").removeAttribute("href");
+    $("dl-zip").classList.add("disabled");
+    $("dl-zip").removeAttribute("href");
+    $("artifact-select").innerHTML = "";
+    $("artifact-select").classList.add("hidden");
+    setBuildStatusText("Idle");
+    $("compile-log").textContent = "Ready.";
+    updateBudgetPill(null);
+    renderPdfPage();
+  }
+
+  function restoreProjectJob(job, immediatePoll = true) {
+    if (!job) return;
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+    clearInterval(state.elapsedTimer);
+    state.elapsedTimer = null;
+    state.job = job;
+    const isActive = job.status === "queued" || job.status === "running";
+    renderCompileLog(job, isActive);
+
+    if (isActive) {
+      $("btn-compile-pdf").disabled = true;
+      const srvNow = Number(job.server_time) || (Date.now() / 1000);
+      const created = Number(job.created_at) || srvNow;
+      const elapsedMs = Math.max(0, (srvNow - created) * 1000);
+      state.compileStartMs = performance.now() - elapsedMs;
+      const updateActiveStatus = () => {
+        const s = ((performance.now() - state.compileStartMs) / 1000).toFixed(1);
+        const cur = state.job;
+        if (cur && cur.status === "queued") {
+          const qpos = cur.queue_position > 0 ? `#${cur.queue_position} · ` : "";
+          setBuildStatusText(`Queued (${qpos}${s}s)...`);
+        } else {
+          setBuildStatusText(`Compiling (${s}s)...`);
+        }
+      };
+      updateActiveStatus();
+      state.elapsedTimer = setInterval(updateActiveStatus, 250);
+      pollJob(job.job_id, 0, immediatePoll);
+      return;
+    }
+
+    $("btn-compile-pdf").disabled = false;
+    setBuildStatusText(
+      job.status === "completed"
+        ? `Done (${job.duration_seconds}s · ${job.total_lines} lines)`
+        : `Failed (${(job.errors && job.errors[0]) || "see log"})`
+    );
+    updateBudgetPill(job);
+    populateArtifacts(job);
+  }
+
   async function compilePdf() {
     if (!state.projectId || !state.profile) return;
     clearTimeout(state.profileSaveTimer);
@@ -1189,8 +1342,15 @@
     clearInterval(state.elapsedTimer);
     state.elapsedTimer = setInterval(() => {
       const s = ((performance.now() - state.compileStartMs) / 1000).toFixed(1);
-      $("build-status-text").textContent = `Compiling (${s}s)...`;
-    }, 100);
+      const cur = state.job;
+      if (cur && cur.status === "queued") {
+        const qpos = cur.queue_position > 0 ? `#${cur.queue_position} · ` : "";
+        setBuildStatusText(`Queued (${qpos}${s}s)...`);
+      } else {
+        setBuildStatusText(`Compiling (${s}s)...`);
+      }
+    }, 250);
+    setBuildStatusText("Starting...");
     $("compile-log").textContent = "Starting LaTeX build...";
 
     try {
@@ -1199,46 +1359,67 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ profile: state.profile }),
       });
-      state.job = job;
-      pollJob(job.job_id);
+      restoreProjectJob(job, false);
     } catch (err) {
       clearInterval(state.elapsedTimer);
+      state.elapsedTimer = null;
       btn.disabled = false;
-      $("build-status-text").textContent = "Error";
+      if (err.status === 429 && err.data && err.data.active_job_id) {
+        showToast(err.message);
+        try {
+          const activeJob = await api(`/api/jobs/${encodeURIComponent(err.data.active_job_id)}`);
+          if (!state.projectId || activeJob.project_id === state.projectId) {
+            restoreProjectJob(activeJob, true);
+            return;
+          }
+        } catch (_e2) {
+        }
+      }
+      setBuildStatusText("Error");
       showToast(err.message);
     }
   }
 
-  function pollJob(jobId) {
+  function pollJob(jobId, retryCount = 0, immediate = false) {
     clearTimeout(state.pollTimer);
     state.pollTimer = setTimeout(async () => {
       try {
-        const job = await api(`/api/jobs/${jobId}`);
+        const job = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+        if (state.projectId && job.project_id && job.project_id !== state.projectId) {
+          return;
+        }
         state.job = job;
-        const logParts = [...(job.progress || [])];
-        if (job.compile_log) logParts.push("\n" + job.compile_log);
-        $("compile-log").textContent = logParts.join("\n");
+        const isActive = job.status === "queued" || job.status === "running";
+        renderCompileLog(job, isActive);
 
-        if (job.status === "queued" || job.status === "running") {
-          pollJob(jobId);
+        if (isActive) {
+          pollJob(jobId, 0, false);
           return;
         }
 
         clearInterval(state.elapsedTimer);
+        state.elapsedTimer = null;
         $("btn-compile-pdf").disabled = false;
-        $("build-status-text").textContent =
+        setBuildStatusText(
           job.status === "completed"
             ? `Done (${job.duration_seconds}s · ${job.total_lines} lines)`
-            : `Failed (${(job.errors && job.errors[0]) || "see log"})`;
+            : `Failed (${(job.errors && job.errors[0]) || "see log"})`
+        );
 
         updateBudgetPill(job);
         populateArtifacts(job);
       } catch (err) {
+        if (retryCount < 5) {
+          const backoff = Math.min(3000, 800 * (retryCount + 1));
+          state.pollTimer = setTimeout(() => pollJob(jobId, retryCount + 1, true), backoff);
+          return;
+        }
         clearInterval(state.elapsedTimer);
+        state.elapsedTimer = null;
         $("btn-compile-pdf").disabled = false;
-        $("build-status-text").textContent = err.message;
+        setBuildStatusText(err.message);
       }
-    }, 120);
+    }, immediate ? 0 : 650);
   }
 
   function updateBudgetPill(job) {

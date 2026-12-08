@@ -96,7 +96,10 @@ class CP2PDFWebApp:
                     environ,
                     start_response,
                     "200 OK",
-                    {"projects": self.manager.list_projects(owner_hash)},
+                    {
+                        "projects": self.manager.list_projects(owner_hash),
+                        "active_job": self.manager.get_latest_active_job_public(owner_hash),
+                    },
                     extra_headers=sess_headers,
                 )
             if path == "/api/projects" and method == "POST":
@@ -198,6 +201,16 @@ class CP2PDFWebApp:
                     extra_headers=sess_headers,
                 )
 
+            m_latest = re.fullmatch(r"/api/projects/([A-Za-z0-9_-]+)/jobs/latest", path)
+            if m_latest and method == "GET":
+                return self._json(
+                    environ,
+                    start_response,
+                    "200 OK",
+                    {"job": self.manager.get_latest_job_public(m_latest.group(1), owner_hash=owner_hash)},
+                    extra_headers=sess_headers,
+                )
+
             m_job = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]+)", path)
             if m_job and method == "GET":
                 return self._json(
@@ -250,11 +263,14 @@ class CP2PDFWebApp:
             return self._json(environ, start_response, "404 Not Found", {"error": "Endpoint not found"}, extra_headers=sess_headers)
 
         except RateLimitError as exc:
+            err_body: Dict[str, Any] = {"error": str(exc), "retry_after": exc.retry_after}
+            if exc.active_job_id:
+                err_body["active_job_id"] = exc.active_job_id
             return self._json(
                 environ,
                 start_response,
                 "429 Too Many Requests",
-                {"error": str(exc), "retry_after": exc.retry_after},
+                err_body,
                 extra_headers=[("Retry-After", str(exc.retry_after))] + sess_headers,
             )
         except (PathSecurityError, PermissionError) as exc:

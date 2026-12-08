@@ -147,20 +147,40 @@ def _tex_rel_path(path: str, tex_dir: Optional[str]) -> str:
     return norm
 
 
+_CP_AR_IMG_RE = re.compile(r"(\\cpArImg\{[^}]*\}\{[^}]*\}\{[^}]*\})")
+
+
+def _insert_break_opportunities(escaped_text: str) -> str:
+    """Insert \\cpBrk{} after escaped underscores and slashes so long paths/names wrap cleanly."""
+    if not escaped_text or (r"\_" not in escaped_text and "/" not in escaped_text):
+        return escaped_text
+    if r"\cpArImg" not in escaped_text:
+        return escaped_text.replace(r"\_", r"\_\cpBrk{}").replace("/", r"/\cpBrk{}")
+    parts = _CP_AR_IMG_RE.split(escaped_text)
+    for idx in range(0, len(parts), 2):
+        parts[idx] = parts[idx].replace(r"\_", r"\_\cpBrk{}").replace("/", r"/\cpBrk{}")
+    return "".join(parts)
+
+
 def _safe_latex_escape(
     text: str,
     is_pdflatex: bool,
     fallback: str = "item",
     arabic_active: bool = False,
     arabic_renderer=None,
+    breakable: bool = False,
 ) -> str:
     if is_pdflatex:
         if arabic_renderer is not None and contains_arabic(text):
-            return arabic_renderer.replace_in_plain_latex(text)
+            out = arabic_renderer.replace_in_plain_latex(text)
+            return _insert_break_opportunities(out) if breakable else out
         if text:
             text = sanitize_display_for_pdflatex(text, fallback_label=fallback)
-        return latex_escape(text)
+        out = latex_escape(text)
+        return _insert_break_opportunities(out) if breakable else out
     escaped = latex_escape(text)
+    if breakable:
+        escaped = _insert_break_opportunities(escaped)
     if arabic_active and text:
         return wrap_arabic_runs_in_plain_latex(escaped)
     return escaped
@@ -330,11 +350,11 @@ def _build_heading_style_setup(profile: BuildProfile) -> str:
     color_cmd = r"\color{cpheading}"
 
     rule_suffix = r" \hrulefill" if sec.heading_rule_below else ""
-    # Emit color before format macro so Uppercase Bold never uppercases \color{...}
-    sec_fmt = rf"\normalfont{s1}{color_cmd}{fmt}"
-    sub_fmt = rf"\normalfont{s2}{color_cmd}{fmt}"
-    ssub_fmt = rf"\normalfont{s3}{color_cmd}{fmt}"
-    para_fmt = rf"\normalfont\normalsize{color_cmd}{fmt}"
+    # Emit \raggedright and color before format macro so Uppercase Bold never uppercases \color{...}
+    sec_fmt = rf"\normalfont{s1}\raggedright{color_cmd}{fmt}"
+    sub_fmt = rf"\normalfont{s2}\raggedright{color_cmd}{fmt}"
+    ssub_fmt = rf"\normalfont{s3}\raggedright{color_cmd}{fmt}"
+    para_fmt = rf"\normalfont\normalsize\raggedright{color_cmd}{fmt}"
 
     break_cmd = ""
     if sec.section_break_mode == "column_break":
@@ -563,6 +583,12 @@ def generate_master_tex(
         )
 
     line_nums_opt = f"numbers={code_cfg.show_line_numbers},\n    stepnumber={code_cfg.line_number_step},\n    numberstyle=\\tiny\\color{{cpcodenum}}," if code_cfg.show_line_numbers != "none" else "numbers=none,"
+    if code_cfg.show_line_numbers == "left":
+        lst_margins = "xleftmargin=2.2em,\n    xrightmargin=0.3em,\n    numbersep=6pt,"
+    elif code_cfg.show_line_numbers == "right":
+        lst_margins = "xleftmargin=0.3em,\n    xrightmargin=2.2em,\n    numbersep=6pt,"
+    else:
+        lst_margins = "xleftmargin=0.3em,\n    xrightmargin=0.3em,"
     code_size_cmd = f"\\{typo.code_font_size}" if typo.code_font_size in ("tiny", "scriptsize", "footnotesize", "small", "normalsize") else r"\footnotesize"
 
     multicol_env = "multicols" if pg.column_balance else "multicols*"
@@ -586,13 +612,14 @@ def generate_master_tex(
         arabic_renderer=arabic_renderer,
     )
 
-    def _disp(val: str, fallback: str = "item") -> str:
+    def _disp(val: str, fallback: str = "item", breakable: bool = False) -> str:
         return _safe_latex_escape(
             val,
             is_pdflatex,
             fallback=fallback,
             arabic_active=arabic_active,
             arabic_renderer=arabic_renderer,
+            breakable=breakable,
         )
 
     ts1_fallback = ""
@@ -637,7 +664,13 @@ def generate_master_tex(
 \usepackage[most]{{tcolorbox}}
 \tcbuselibrary{{listings, breakable}}
 \usepackage[{geom_opts}]{{geometry}}
+\PassOptionsToPackage{{hyphens}}{{url}}
 \usepackage{{hyperref}}
+\def\UrlBreaks{{\do\/\do-\do_\do.\do=\do?\do&\do\%}}
+\DeclareRobustCommand{{\cpBrk}}{{\texorpdfstring{{\allowbreak}}{{}}}}
+\IfFileExists{{ulem.sty}}{{\usepackage[normalem]{{ulem}}\providecommand{{\cpUline}}[1]{{\uline{{#1}}}}}}{{\providecommand{{\cpUline}}[1]{{\underline{{#1}}}}}}
+\emergencystretch=3em
+\hfuzz=1pt
 {ts1_fallback}
 \usepackage{{pdfpages}}
 \usepackage{{fancyhdr}}
@@ -709,16 +742,19 @@ def generate_master_tex(
     showstringspaces=false,
     showtabs=false,
     tabsize={int(code_cfg.tab_size)},
+    columns=fullflexible,
+    keepspaces=true,
     captionpos=b,
     breaklines={'true' if code_cfg.break_lines else 'false'},
     breakatwhitespace={'true' if code_cfg.break_at_whitespace else 'false'},
+    breakautoindent=true,
+    breakindent=0.5em,
     escapeinside={{\%*}}{{*)}},
     extendedchars=true,
     literate={{≤}}{{{{$\leq$}}}}1 {{≥}}{{{{$\geq$}}}}1 {{—}}{{{{---}}}}1 {{‘}}{{{{`}}}}1 {{’}}{{{{'}}}}1 {{“}}{{{{``}}}}1 {{”}}{{{{''}}}}1 {{×}}{{{{$\times$}}}}1 {{÷}}{{{{$\div$}}}}1 {{≈}}{{{{$\approx$}}}}1 {{≡}}{{{{$\equiv$}}}}1 {{↓}}{{{{$\downarrow$}}}}1 {{→}}{{{{$\rightarrow$}}}}1 {{ω}}{{{{$\omega$}}}}1 {{−}}{{{{$-$}}}}1,
     aboveskip={code_cfg.aboveskip},
     belowskip={code_cfg.belowskip},
-    xleftmargin=0.4em,
-    xrightmargin=0.4em,
+    {lst_margins}
 }}
 """
 
@@ -729,7 +765,7 @@ def generate_master_tex(
     body_start: List[str] = [r"\begin{document}"]
 
     title_tex = _disp(cov.cover_title, "title")
-    subtitle_tex = _disp(cov.cover_subtitle, "subtitle")
+    subtitle_tex = _disp(cov.cover_subtitle, "subtitle", breakable=True)
     team_tex = _disp(cov.team_name, "team")
     authors_tex = _disp(cov.authors, "authors")
     inst_tex = _disp(cov.institution, "inst")
@@ -780,14 +816,14 @@ def generate_master_tex(
 
     if toc.include_file_summary_table and selected_files:
         body_start.append(r"\subsection*{Included Files Inventory}")
-        body_start.append(r"\begin{center}\small\begin{tabular}{@{}lrr@{}}\toprule")
+        body_start.append(r"\begin{center}\small\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.70\linewidth}rr@{}}\toprule")
         body_start.append(r"\textbf{File} & \textbf{Lines} & \textbf{Hash} \\ \midrule")
         for orig_f, proc_f in zip(selected_files, processed_files):
             rel = os.path.relpath(orig_f, target_dir).replace(os.sep, "/")
             m_info = code_meta.get(orig_f) or code_meta.get(proc_f) or {}
             ln_txt = str(m_info.get("lines", "-"))
             hs_txt = str(m_info.get("hash", "-"))
-            body_start.append(f"{_disp(rel, 'file')} & {ln_txt} & \\texttt{{{latex_escape(hs_txt)}}} \\\\")
+            body_start.append(f"{_disp(rel, 'file', breakable=True)} & {ln_txt} & \\texttt{{{latex_escape(hs_txt)}}} \\\\")
         body_start.append(r"\bottomrule\end{tabular}\end{center}\vspace{0.6em}")
 
     if cont.custom_before_body_tex.strip():
@@ -825,27 +861,29 @@ def generate_master_tex(
         f.write("\n".join(body_start) + "\n")
 
         if cols > 1:
-            f.write(f"\\begin{{{multicol_env}}}{{{cols}}}\n")
+            f.write(f"\\begin{{{multicol_env}}}{{{cols}}}\\sloppy\n")
 
         def _emit_heading(depth: int, clean_text: str) -> None:
+            has_short = False
             if sec.heading_style == "Underlined Bold":
-                rendered = rf"\underline{{{clean_text}}}"
+                rendered = rf"\cpUline{{{clean_text}}}"
+                has_short = True
             elif sec.heading_style == "Shaded Banner" and depth == 1:
-                rendered = rf"\colorbox{{cpcodetitlebg}}{{\strut {clean_text}}}"
+                rendered = rf"\colorbox{{cpcodetitlebg}}{{\parbox{{\dimexpr\linewidth-2\fboxsep\relax}}{{\strut\raggedright {clean_text}}}}}"
+                has_short = True
             else:
                 rendered = clean_text
-            if depth == 1:
-                f.write(f"\\section{{{rendered}}}\n")
-                if sec.heading_rule_below:
-                    f.write("\\par\\nobreak\\vspace{-0.35ex}\\noindent{\\color{cpheading}\\rule{\\linewidth}{0.4pt}}\\par\\nobreak\\vspace{0.35ex}\n")
-            elif depth == 2:
-                f.write(f"\\subsection{{{rendered}}}\n")
+            cmd_name = "section" if depth == 1 else ("subsection" if depth == 2 else "subsubsection")
+            if has_short:
+                f.write(f"\\{cmd_name}[{clean_text}]{{{rendered}}}\n")
             else:
-                f.write(f"\\subsubsection{{{rendered}}}\n")
+                f.write(f"\\{cmd_name}{{{rendered}}}\n")
+            if depth == 1 and sec.heading_rule_below:
+                f.write("\\par\\nobreak\\vspace{-0.35ex}\\noindent{\\color{cpheading}\\rule{\\linewidth}{0.4pt}}\\par\\nobreak\\vspace{0.35ex}\n")
 
         def write_tree(node: dict, depth: int = 1, parent_name: str = "") -> None:
             for name, content in sorted(node.items(), key=_item_sort_key):
-                clean_name = _disp(name, "dir" if isinstance(content, dict) else "file")
+                clean_name = _disp(name, "dir" if isinstance(content, dict) else "file", breakable=True)
 
                 if isinstance(content, dict):
                     _emit_heading(depth, clean_name)
@@ -859,7 +897,7 @@ def generate_master_tex(
 
                 if ov.page_break_before:
                     if cols > 1:
-                        f.write(f"\\end{{{multicol_env}}}\n\\newpage\n\\begin{{{multicol_env}}}{{{cols}}}\n")
+                        f.write(f"\\end{{{multicol_env}}}\n\\newpage\n\\begin{{{multicol_env}}}{{{cols}}}\\sloppy\n")
                     else:
                         f.write("\\newpage\n")
                 elif ov.column_break_before and cols > 1:
@@ -867,7 +905,7 @@ def generate_master_tex(
 
                 file_base = os.path.splitext(name)[0]
                 display_base = ov.title.strip() if ov.title.strip() else file_base
-                clean_file_base = _disp(display_base, "item")
+                clean_file_base = _disp(display_base, "item", breakable=True)
 
                 skip_heading = sec.deduplicate_parent_heading and (file_base.lower() == parent_name.lower()) and not ov.title.strip()
 
@@ -922,7 +960,7 @@ def generate_master_tex(
                         sec_cmd = cmd_map.get(depth, "subsubsection")
                         f.write(f"\\includepdf[pages=-, pagecommand={{\\{sec_cmd}{{{clean_file_base}}}}}]{{{pdf_tex_path}}}\n")
                     if cols > 1:
-                        f.write(f"\\begin{{{multicol_env}}}{{{cols}}}\n")
+                        f.write(f"\\begin{{{multicol_env}}}{{{cols}}}\\sloppy\n")
                 else:
                     if not skip_heading:
                         _emit_heading(depth, clean_file_base)
@@ -943,9 +981,9 @@ def generate_master_tex(
                         meta_badges.append(f"\\texttt{{{latex_escape(m_info['hash'])}}}")
 
                     if meta_badges:
-                        box_title = rf"\textbf{{{header_left}}} \hfill {{\scriptsize [{' | '.join(meta_badges)}]}}"
+                        box_title = rf"{{\sloppy\raggedright\textbf{{{header_left}}}\hfill\mbox{{\scriptsize [{' | '.join(meta_badges)}]}}}}".strip()
                     else:
-                        box_title = rf"\textbf{{{header_left}}}"
+                        box_title = rf"{{\sloppy\raggedright\textbf{{{header_left}}}}}"
 
                     proc_tex_path = _tex_rel_path(proc_file, tex_dir)
                     lang_opt = f"language={lang}" if lang else "language={}"
@@ -960,7 +998,7 @@ def generate_master_tex(
                         chunk = 500
                         for start_ln in range(1, raw_lines + 1, chunk):
                             end_ln = min(raw_lines, start_ln + chunk - 1)
-                            chunk_title = box_title if start_ln == 1 else rf"\textbf{{{header_left}}} \hfill {{\scriptsize [lines {start_ln}--{end_ln}]}}"
+                            chunk_title = box_title if start_ln == 1 else rf"{{\sloppy\raggedright\textbf{{{header_left}}}\hfill\mbox{{\scriptsize [lines {start_ln}--{end_ln}]}}}}"
                             f.write(
                                 f"\\begin{{tcolorbox}}[\n"
                                 f"    title={{{chunk_title}}},\n"

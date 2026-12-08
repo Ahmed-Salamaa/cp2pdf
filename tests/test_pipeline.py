@@ -236,6 +236,47 @@ class TestAdvancedPipeline(unittest.TestCase):
                 self.assertTrue(os.path.exists(real_res.artifacts[0].pdf_path))
                 self.assertGreaterEqual(real_res.artifacts[0].page_count, 1)
 
+    def test_latex_overflow_protections_and_heading_styles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            long_dir = os.path.join(repo, "Very_Long_Category_Name_For_Competitive_Programming")
+            os.makedirs(long_dir, exist_ok=True)
+            long_cpp = os.path.join(long_dir, "super_long_algorithm_implementation_with_many_underscores.cpp")
+            with open(long_cpp, "w", encoding="utf-8") as f:
+                f.write(
+                    "// https://example.com/very/long/path/with/many/segments/for/testing/wrapping\n"
+                    "long long super_long_identifier_name_that_should_wrap_cleanly_inside_narrow_columns = 123456789012345LL;\n"
+                )
+
+            for hstyle in ("Shaded Banner", "Underlined Bold", "Uppercase Bold"):
+                p = get_preset_profile("icpc_world_finals")
+                p.project.target_dir = repo
+                p.project.output_dir = os.path.join(tmp, f"out_{hstyle.replace(' ', '_')}")
+                p.project.compile_passes = 1
+                p.project.output_format = "both"
+                p.page.columns = 3
+                p.code.show_line_numbers = "left"
+                p.toc.include_file_summary_table = True
+                p.cover.cover_subtitle = "owner/very_long_repository_name_here"
+                p.sections.heading_style = hstyle
+
+                res = run_build_pipeline(p)
+                self.assertTrue(res.success, f"{hstyle} failed: {res.log_text}")
+                self.assertTrue(os.path.exists(res.artifacts[0].pdf_path))
+                self.assertGreaterEqual(res.artifacts[0].page_count, 1)
+
+                with open(res.artifacts[0].tex_path, "r", encoding="utf-8") as tf:
+                    tex_src = tf.read()
+                self.assertIn("columns=fullflexible", tex_src)
+                self.assertIn("xleftmargin=2.2em", tex_src)
+                self.assertIn(r"\cpBrk{}", tex_src)
+                if hstyle == "Shaded Banner":
+                    self.assertIn(r"\parbox", tex_src)
+                    self.assertIn(r"\section[", tex_src)
+                elif hstyle == "Underlined Bold":
+                    self.assertIn(r"\cpUline{", tex_src)
+                    self.assertIn(r"\section[", tex_src)
+
 
 if __name__ == "__main__":
     unittest.main()
