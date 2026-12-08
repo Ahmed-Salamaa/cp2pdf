@@ -22,6 +22,8 @@
     elapsedTimer: null,
     profileSaveTimer: null,
     blueprintRaf: 0,
+    maxUploadBytes: 128 * 1024 * 1024,
+    isUploading: false,
   };
 
   const STORAGE_KEYS = {
@@ -121,12 +123,110 @@
 
   const $ = (id) => document.getElementById(id);
 
-  function showToast(msg) {
+  function showToast(msg, opts = {}) {
     const t = $("toast");
     t.textContent = msg;
+    t.classList.toggle("error", Boolean(opts.error));
     t.classList.add("show");
     clearTimeout(t._tid);
-    t._tid = setTimeout(() => t.classList.remove("show"), 2400);
+    t._tid = setTimeout(() => t.classList.remove("show"), opts.error ? 4800 : 2600);
+  }
+
+  function formatBytes(bytes) {
+    const b = Number(bytes) || 0;
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function setUploadControlsDisabled(disabled) {
+    const ids = [
+      "btn-landing-folder", "btn-landing-zip", "btn-landing-github",
+      "btn-upload-folder", "btn-upload-zip", "btn-open-github", "btn-submit-github",
+    ];
+    for (const id of ids) {
+      const el = $(id);
+      if (el) el.disabled = Boolean(disabled);
+    }
+  }
+
+  function setUploadBanner({ active, title = "", detail = "", pct = 0, indeterminate = false }) {
+    const banner = $("upload-banner");
+    const dz = $("dropzone");
+    if (!banner) return;
+    if (!active) {
+      banner.classList.add("hidden");
+      if (dz) dz.classList.remove("uploading");
+      return;
+    }
+    banner.classList.remove("hidden");
+    if (dz) dz.classList.add("uploading");
+    $("upload-banner-title").textContent = title || "Uploading...";
+    $("upload-banner-detail").textContent = detail || "Please keep this tab open until upload completes.";
+    const pctEl = $("upload-banner-pct");
+    const fillEl = $("upload-progress-fill");
+    if (indeterminate) {
+      pctEl.textContent = "";
+      fillEl.style.width = "";
+      fillEl.classList.add("indeterminate");
+    } else {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      pctEl.textContent = `${clamped}%`;
+      fillEl.classList.remove("indeterminate");
+      fillEl.style.width = `${clamped}%`;
+    }
+  }
+
+  function confirmAction({ title = "Confirm Delete", message = "", confirmLabel = "Delete" }) {
+    const dlg = $("modal-confirm");
+    if (!dlg || typeof dlg.showModal !== "function") {
+      return Promise.resolve(window.confirm(message || title));
+    }
+    $("confirm-title").textContent = title;
+    $("confirm-message").textContent = message;
+    $("btn-confirm-ok").textContent = confirmLabel;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const cleanup = (result) => {
+        if (settled) return;
+        settled = true;
+        okBtn.removeEventListener("click", onOk);
+        cancelBtn.removeEventListener("click", onCancel);
+        dlg.removeEventListener("cancel", onDialogCancel);
+        if (dlg.open) dlg.close();
+        resolve(result);
+      };
+      const onOk = () => cleanup(true);
+      const onCancel = () => cleanup(false);
+      const onDialogCancel = (ev) => {
+        ev.preventDefault();
+        cleanup(false);
+      };
+      const okBtn = $("btn-confirm-ok");
+      const cancelBtn = $("btn-confirm-cancel");
+      okBtn.addEventListener("click", onOk);
+      cancelBtn.addEventListener("click", onCancel);
+      dlg.addEventListener("cancel", onDialogCancel);
+      dlg.showModal();
+    });
+  }
+
+  function clearEditorState() {
+    state.activeFileRel = null;
+    $("editor-file-label").textContent = "Select a file from the Repository rail";
+    $("editor-file-label").title = "";
+    $("code-editor").value = "";
+    $("code-editor").readOnly = false;
+    $("btn-save-file").disabled = true;
+    $("btn-delete-file").disabled = true;
+    if ($("btn-tree-delete")) $("btn-tree-delete").disabled = true;
+    $("ov-title").value = "";
+    $("ov-complexity").value = "";
+    $("ov-language").value = "";
+    $("ov-notes").value = "";
+    $("ov-page-break").checked = false;
+    $("ov-col-break").checked = false;
   }
 
   async function api(url, opts = {}) {
@@ -168,6 +268,13 @@
     const [health, schemaRes] = await Promise.all([api("/api/health"), api("/api/schema")]);
     state.schema = schemaRes.schema;
     state.presets = schemaRes.presets;
+    if (health && health.version) {
+      if ($("brand-ver")) $("brand-ver").textContent = `v${health.version}`;
+      document.title = `CP2PDF v${health.version} — Contest Reference Document Studio`;
+    }
+    if (health && health.max_upload_mb) {
+      state.maxUploadBytes = Number(health.max_upload_mb) * 1024 * 1024;
+    }
 
     const tb = $("toolchain-bar");
     tb.innerHTML = "";
@@ -313,42 +420,67 @@
 
     $("btn-start-demo").addEventListener("click", () => createProject({ mode: "demo", preset: "default" }));
     $("btn-start-blank").addEventListener("click", () => createProject({ mode: "empty", preset: "default" }));
-    $("btn-landing-folder").addEventListener("click", () => $("input-folder-upload").click());
-    $("btn-landing-zip").addEventListener("click", () => $("input-zip-upload").click());
-    $("btn-upload-folder").addEventListener("click", () => $("input-folder-upload").click());
-    $("btn-upload-zip").addEventListener("click", () => $("input-zip-upload").click());
+    $("btn-landing-folder").addEventListener("click", () => triggerFilePicker($("input-folder-upload")));
+    $("btn-landing-zip").addEventListener("click", () => triggerFilePicker($("input-zip-upload")));
+    $("btn-upload-folder").addEventListener("click", () => triggerFilePicker($("input-folder-upload")));
+    $("btn-upload-zip").addEventListener("click", () => triggerFilePicker($("input-zip-upload")));
+    $("btn-delete-workspace").addEventListener("click", deleteCurrentWorkspace);
 
     $("form-landing-github").addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (state.isUploading) return;
       const url = $("landing-github-url").value.trim();
       if (!url) return;
       const btn = $("btn-landing-github");
-      btn.disabled = true;
       btn.textContent = "Importing...";
+      state.isUploading = true;
+      setUploadControlsDisabled(true);
+      setUploadBanner({
+        active: true,
+        title: `Importing ${url}...`,
+        detail: "Fetching archive from GitHub — please keep this tab open.",
+        indeterminate: true,
+      });
       try {
-        await createProject({ mode: "github", github_url: url, preset: "default" });
-        showToast("Imported GitHub repository.");
+        const proj = await createProject({ mode: "github", github_url: url, preset: "default" });
+        if (proj) showToast("Imported GitHub repository.");
       } finally {
-        btn.disabled = false;
+        state.isUploading = false;
+        setUploadBanner({ active: false });
+        setUploadControlsDisabled(false);
         btn.textContent = "Import GitHub Repo";
       }
     });
 
-    $("btn-open-github").addEventListener("click", () => $("modal-github").showModal());
+    $("btn-open-github").addEventListener("click", () => {
+      if (!state.isUploading) $("modal-github").showModal();
+    });
     $("btn-cancel-github").addEventListener("click", () => $("modal-github").close());
     $("form-studio-github").addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (state.isUploading) return;
       const url = $("studio-github-url").value.trim();
       if (!url) return;
       const btn = $("btn-submit-github");
-      btn.disabled = true;
       btn.textContent = "Importing...";
+      state.isUploading = true;
+      setUploadControlsDisabled(true);
+      setUploadBanner({
+        active: true,
+        title: `Importing ${url}...`,
+        detail: "Fetching archive from GitHub — please keep this tab open.",
+        indeterminate: true,
+      });
       try {
-        await createProject({ mode: "github", github_url: url, preset: $("preset-select").value || "default" });
-        $("modal-github").close();
-        showToast("Imported GitHub repository.");
+        const proj = await createProject({ mode: "github", github_url: url, preset: $("preset-select").value || "default" });
+        if (proj) {
+          $("modal-github").close();
+          showToast("Imported GitHub repository.");
+        }
       } finally {
-        btn.disabled = false;
+        state.isUploading = false;
+        setUploadBanner({ active: false });
+        setUploadControlsDisabled(false);
         btn.textContent = "Import Repo";
       }
     });
@@ -362,11 +494,36 @@
     dz.addEventListener("drop", async (e) => {
       e.preventDefault();
       dz.classList.remove("drag-over");
-      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (file && file.name.toLowerCase().endsWith(".zip")) {
-        await uploadZipFile(file);
-      } else {
-        showToast("Drop a .zip archive or use Folder upload.");
+      if (state.isUploading) {
+        showToast("Please wait for the current upload to finish.");
+        return;
+      }
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      const files = Array.from(dt.files || []);
+      const items = dt.items ? Array.from(dt.items) : [];
+      const hasDirectoryEntry = items.some((it) => {
+        if (typeof it.webkitGetAsEntry !== "function") return false;
+        const entry = it.webkitGetAsEntry();
+        return Boolean(entry && entry.isDirectory);
+      });
+      if (!hasDirectoryEntry && files.length === 1 && files[0].name.toLowerCase().endsWith(".zip")) {
+        await uploadZipFile(files[0]);
+        return;
+      }
+      try {
+        const extracted = await extractDroppedEntries(dt);
+        if (!extracted.entries.length) {
+          showToast("No files found in dropped selection.", { error: true });
+          return;
+        }
+        if (extracted.hasDirectory || !state.projectId) {
+          await uploadFileEntries(extracted.entries, { folderName: extracted.folderName });
+        } else {
+          await uploadFileEntries(extracted.entries, { intoExistingProjectId: state.projectId });
+        }
+      } catch (err) {
+        showToast(err.message || "Failed to read dropped items.", { error: true });
       }
     });
 
@@ -393,11 +550,11 @@
       a.click();
     });
 
-    $("btn-import-profile").addEventListener("click", () => $("input-import-profile").click());
+    $("btn-import-profile").addEventListener("click", () => triggerFilePicker($("input-import-profile")));
     $("input-import-profile").addEventListener("change", async (e) => {
       const file = e.target.files[0];
-      if (!file) return;
       try {
+        if (!file) return;
         const parsed = JSON.parse(await file.text());
         state.profile = parsed;
         renderCategoryTabs();
@@ -406,7 +563,9 @@
         await persistProfile(true);
         showToast("Imported JSON profile.");
       } catch (err) {
-        showToast("Invalid profile JSON: " + err.message);
+        showToast("Invalid profile JSON: " + err.message, { error: true });
+      } finally {
+        e.target.value = "";
       }
     });
 
@@ -432,7 +591,7 @@
     $("btn-cancel-new-file").addEventListener("click", () => $("modal-new-file").close());
     $("form-new-file").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const rel = $("new-file-path").value.trim();
+      const rel = $("new-file-path").value.trim().replace(/\\/g, "/").replace(/^\/+/, "");
       if (!rel || !state.projectId) return;
       try {
         const initialContent = "// New template\n";
@@ -442,18 +601,23 @@
           body: JSON.stringify({ path: rel, content: initialContent }),
         });
         state.fileCache.set(rel, { binary: false, content: initialContent });
+        if (state.profile && Array.isArray(state.profile.selected_rel_paths) && !state.profile.selected_rel_paths.includes(rel)) {
+          state.profile.selected_rel_paths.push(rel);
+          saveLocalProfileState();
+        }
         $("modal-new-file").close();
         $("new-file-path").value = "";
         applyProjectPayload(proj, false);
         await openFileInEditor(rel);
         showToast(`Created ${rel}`);
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message, { error: true });
       }
     });
 
     $("btn-save-file").addEventListener("click", saveActiveFile);
     $("btn-delete-file").addEventListener("click", deleteActiveFile);
+    $("btn-tree-delete").addEventListener("click", deleteActiveFile);
     $("code-editor").addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
@@ -524,58 +688,405 @@
       applyProjectPayload(proj, true, { saveStyleNow: true });
       setView("studio");
       prefetchProjectFiles(proj.project_id, proj.tree);
+      return proj;
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { error: true });
+      return null;
     }
   }
 
-  function fileToBase64(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const res = String(reader.result || "");
-        const idx = res.indexOf(",");
-        resolve(idx >= 0 ? res.slice(idx + 1) : res);
-      };
-      reader.onerror = () => reject(reader.error || new Error("Read failed"));
-      reader.readAsDataURL(file);
+  function triggerFilePicker(inputEl) {
+    if (!inputEl) return;
+    if (state.isUploading) {
+      showToast("Please wait for the current upload to finish.");
+      return;
+    }
+    inputEl.value = "";
+    inputEl.click();
+  }
+
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(parts.join(""));
+  }
+
+  const SKIP_UPLOAD_DIRS = new Set([
+    ".git", ".hg", ".svn", "node_modules", ".venv", "venv",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".tox",
+    ".vscode", ".idea", "__macosx",
+  ]);
+  const SKIP_UPLOAD_FILES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
+  const SKIP_UPLOAD_EXTS = [
+    ".pyc", ".pyo", ".o", ".obj", ".a", ".so", ".dylib",
+    ".dll", ".exe", ".class", ".aux", ".fls", ".fdb_latexmk",
+    ".synctex.gz", ".toc",
+  ];
+
+  function shouldSkipUploadPath(relPath) {
+    const parts = relPath.split("/").filter(Boolean);
+    if (!parts.length) return true;
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (SKIP_UPLOAD_DIRS.has(parts[i].toLowerCase())) return true;
+    }
+    const base = parts[parts.length - 1].toLowerCase();
+    if (SKIP_UPLOAD_FILES.has(base)) return true;
+    return SKIP_UPLOAD_EXTS.some((ext) => base.endsWith(ext));
+  }
+
+  async function readAllDirectoryEntries(dirEntry) {
+    const reader = dirEntry.createReader();
+    const out = [];
+    while (true) {
+      const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      if (!batch || !batch.length) break;
+      out.push(...batch);
+    }
+    return out;
+  }
+
+  async function collectEntryFiles(entry, prefix = "") {
+    if (!entry) return [];
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      return [{ file, rawPath: prefix ? `${prefix}/${entry.name}` : entry.name }];
+    }
+    if (entry.isDirectory) {
+      if (SKIP_UPLOAD_DIRS.has(entry.name.toLowerCase())) return [];
+      const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const children = await readAllDirectoryEntries(entry);
+      const out = [];
+      for (const ch of children) {
+        const sub = await collectEntryFiles(ch, nextPrefix);
+        out.push(...sub);
+      }
+      return out;
+    }
+    return [];
+  }
+
+  async function extractDroppedEntries(dataTransfer) {
+    const items = dataTransfer && dataTransfer.items ? Array.from(dataTransfer.items) : [];
+    const hasGetAsEntry = items.some((it) => typeof it.webkitGetAsEntry === "function");
+    if (hasGetAsEntry) {
+      const roots = items.map((it) => it.webkitGetAsEntry()).filter(Boolean);
+      const hasDirectory = roots.some((r) => r.isDirectory);
+      const entries = [];
+      for (const root of roots) {
+        const collected = await collectEntryFiles(root, "");
+        entries.push(...collected);
+      }
+      const folderName = (hasDirectory && roots.length === 1 && roots[0].isDirectory) ? roots[0].name : "";
+      return { entries, hasDirectory, folderName };
+    }
+    const files = Array.from((dataTransfer && dataTransfer.files) || []);
+    return {
+      entries: files.map((f) => ({ file: f, rawPath: f.webkitRelativePath || f.name })),
+      hasDirectory: false,
+      folderName: "",
+    };
+  }
+
+  async function uploadFileEntries(rawEntries, opts = {}) {
+    if (state.isUploading) return;
+    if (!rawEntries || !rawEntries.length) return;
+
+    const intoExistingPid = opts.intoExistingProjectId || null;
+    let folderName = opts.folderName || "";
+
+    const cleaned = rawEntries.map((item) => ({
+      file: item.file,
+      rawPath: String(item.rawPath || (item.file && item.file.name) || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""),
+    })).filter((x) => x.file && x.rawPath);
+
+    let stripPrefix = "";
+    if (!intoExistingPid && cleaned.length && cleaned.every((x) => x.rawPath.includes("/"))) {
+      const roots = new Set(cleaned.map((x) => x.rawPath.split("/", 1)[0]));
+      if (roots.size === 1) {
+        const rootSeg = Array.from(roots)[0];
+        stripPrefix = rootSeg + "/";
+        if (!folderName) folderName = rootSeg;
+      }
+    }
+
+    const entries = [];
+    let skippedIgnored = 0;
+    let totalBytes = 0;
+    for (const item of cleaned) {
+      const rel = (stripPrefix && item.rawPath.startsWith(stripPrefix))
+        ? item.rawPath.slice(stripPrefix.length)
+        : item.rawPath;
+      if (!rel || shouldSkipUploadPath(rel)) {
+        skippedIgnored++;
+        continue;
+      }
+      entries.push({ file: item.file, relPath: rel, size: Number(item.file.size) || 0 });
+      totalBytes += Number(item.file.size) || 0;
+    }
+
+    if (!entries.length) {
+      showToast("No uploadable files found in folder (ignored/system files were skipped).", { error: true });
+      return;
+    }
+    if (totalBytes > state.maxUploadBytes) {
+      showToast(
+        `Folder size (${formatBytes(totalBytes)}) exceeds server limit (${formatBytes(state.maxUploadBytes)}).`,
+        { error: true }
+      );
+      return;
+    }
+
+    const label = folderName || (intoExistingPid ? "current workspace" : `${entries.length} files`);
+    state.isUploading = true;
+    setUploadControlsDisabled(true);
+    setUploadBanner({
+      active: true,
+      title: `Uploading ${label}...`,
+      detail: `Preparing ${entries.length} files (${formatBytes(totalBytes)}) — keep this tab open.`,
+      pct: 1,
     });
+
+    let createdPid = null;
+    let targetPid = intoExistingPid;
+    try {
+      const preset = $("preset-select") ? ($("preset-select").value || "default") : "default";
+      if (!targetPid) {
+        const created = await api("/api/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "files", preset, files: [], source_name: folderName || null }),
+        });
+        createdPid = created.project_id;
+        targetPid = createdPid;
+      }
+
+      const maxBatchBytes = 1200 * 1024;
+      const maxBatchFiles = 30;
+      const batches = [];
+      let curBatch = [];
+      let curBytes = 0;
+      for (const item of entries) {
+        if (curBatch.length >= maxBatchFiles || (curBatch.length > 0 && curBytes + item.size > maxBatchBytes)) {
+          batches.push(curBatch);
+          curBatch = [];
+          curBytes = 0;
+        }
+        curBatch.push(item);
+        curBytes += item.size;
+      }
+      if (curBatch.length) batches.push(curBatch);
+
+      let uploadedCount = 0;
+      let uploadedBytes = 0;
+      let failedReads = 0;
+      const uploadedPaths = [];
+
+      for (let bi = 0; bi < batches.length; bi++) {
+        const batch = batches[bi];
+        const batchPayload = [];
+        for (const item of batch) {
+          try {
+            const buf = await item.file.arrayBuffer();
+            batchPayload.push({
+              path: item.relPath,
+              content_b64: arrayBufferToBase64(buf),
+            });
+            uploadedPaths.push(item.relPath);
+          } catch (_readErr) {
+            failedReads++;
+          }
+        }
+        if (!batchPayload.length) continue;
+
+        const pctBefore = Math.max(2, Math.min(92, Math.round((uploadedCount / entries.length) * 90) + 2));
+        setUploadBanner({
+          active: true,
+          title: `Uploading ${label} (${bi + 1}/${batches.length})...`,
+          detail: `${uploadedCount} / ${entries.length} files (${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)}) · Keep this tab open.`,
+          pct: pctBefore,
+        });
+
+        await api(`/api/projects/${encodeURIComponent(targetPid)}/files`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ files: batchPayload }),
+        });
+
+        uploadedCount += batchPayload.length;
+        for (const item of batch) uploadedBytes += item.size;
+        const pctAfter = Math.max(5, Math.min(95, Math.round((uploadedCount / entries.length) * 92) + 3));
+        setUploadBanner({
+          active: true,
+          title: `Uploading ${label}...`,
+          detail: `${uploadedCount} / ${entries.length} files (${formatBytes(uploadedBytes)} / ${formatBytes(totalBytes)}) · Keep this tab open.`,
+          pct: pctAfter,
+        });
+      }
+
+      if (uploadedCount === 0) {
+        if (createdPid) {
+          await api(`/api/projects/${encodeURIComponent(createdPid)}`, { method: "DELETE" }).catch(() => {});
+        }
+        showToast("Could not read any files from the selected folder.", { error: true });
+        return;
+      }
+
+      setUploadBanner({
+        active: true,
+        title: `Scanning ${uploadedCount} uploaded files...`,
+        detail: "Building repository tree and finalizing workspace.",
+        pct: 98,
+      });
+
+      if (intoExistingPid) {
+        if (state.profile && Array.isArray(state.profile.selected_rel_paths)) {
+          const selSet = new Set(state.profile.selected_rel_paths);
+          for (const p of uploadedPaths) selSet.add(p);
+          state.profile.selected_rel_paths = Array.from(selSet);
+          saveLocalProfileState();
+        }
+        const scanRes = await api(`/api/projects/${encodeURIComponent(targetPid)}/scan`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profile: state.profile }),
+        });
+        if (scanRes.tree) {
+          state.tree = scanRes.tree;
+          if (state.profile && Array.isArray(state.profile.selected_rel_paths)) {
+            applySavedSelectionsToTree(state.tree, state.profile.selected_rel_paths);
+          }
+          renderFileTree();
+          prefetchProjectFiles(targetPid, state.tree);
+        }
+        if ($("stage-tex").classList.contains("active")) refreshTexPreview();
+        showToast(`Added ${uploadedCount} files to workspace.`);
+      } else {
+        const proj = await api(`/api/projects/${encodeURIComponent(targetPid)}`);
+        const savedStyleObj = loadLocalJson(STORAGE_KEYS.savedStyle, null);
+        if (savedStyleObj && savedStyleObj.style) {
+          mergeStyleSnapshot(proj.profile, savedStyleObj.style);
+        }
+        applyProjectPayload(proj, true, { saveStyleNow: true });
+        setView("studio");
+        prefetchProjectFiles(proj.project_id, proj.tree);
+
+        const skipNotes = [];
+        if (skippedIgnored > 0) skipNotes.push(`${skippedIgnored} ignored skipped`);
+        if (failedReads > 0) skipNotes.push(`${failedReads} unreadable skipped`);
+        const suffix = skipNotes.length ? ` (${skipNotes.join(", ")})` : "";
+        if ((proj.selected_count || 0) === 0) {
+          showToast(
+            `Uploaded ${uploadedCount} files, but 0 match Supported Extensions. Check Project settings.`,
+            { error: true }
+          );
+        } else {
+          showToast(`Uploaded ${uploadedCount} files${suffix}.`);
+        }
+      }
+    } catch (err) {
+      if (createdPid) {
+        await api(`/api/projects/${encodeURIComponent(createdPid)}`, { method: "DELETE" }).catch(() => {});
+      }
+      showToast(err.message || "Folder upload failed.", { error: true });
+    } finally {
+      state.isUploading = false;
+      setUploadBanner({ active: false });
+      setUploadControlsDisabled(false);
+    }
   }
 
   async function handleFolderUpload(e) {
     const files = Array.from(e.target.files || []);
-    e.target.value = "";
-    if (!files.length) return;
-    const payloadFiles = [];
-    const batchSize = 16;
-    for (let i = 0; i < files.length; i += batchSize) {
-      const slice = files.slice(i, i + batchSize);
-      const encoded = await Promise.all(
-        slice.map(async (f) => ({
-          path: f.webkitRelativePath ? f.webkitRelativePath.split("/").slice(1).join("/") || f.name : f.name,
-          content_b64: await fileToBase64(f),
-        }))
-      );
-      payloadFiles.push(...encoded);
+    try {
+      if (!files.length) return;
+      const rawEntries = files.map((f) => ({ file: f, rawPath: f.webkitRelativePath || f.name }));
+      await uploadFileEntries(rawEntries);
+    } finally {
+      e.target.value = "";
     }
-    await createProject({ mode: "files", preset: $("preset-select").value || "default", files: payloadFiles });
-    showToast(`Uploaded ${payloadFiles.length} files.`);
   }
 
   async function handleZipUpload(e) {
-    const file = e.target.files[0];
-    e.target.value = "";
-    if (file) await uploadZipFile(file);
+    const file = e.target.files && e.target.files[0];
+    try {
+      if (file) await uploadZipFile(file);
+    } finally {
+      e.target.value = "";
+    }
+  }
+
+  function uploadBinaryWithProgress(url, blob, contentType, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url, true);
+      xhr.setRequestHeader("Content-Type", contentType);
+      if (xhr.upload && typeof onProgress === "function") {
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) onProgress(ev.loaded, ev.total);
+        };
+      }
+      xhr.onload = () => {
+        let data = null;
+        try {
+          data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        } catch (_e) {
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data);
+        } else {
+          reject(new Error((data && data.error) || `Upload failed (${xhr.status})`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error during upload."));
+      xhr.send(blob);
+    });
   }
 
   async function uploadZipFile(file) {
+    if (state.isUploading) return;
+    if (file.size > state.maxUploadBytes) {
+      showToast(
+        `Archive (${formatBytes(file.size)}) exceeds server limit (${formatBytes(state.maxUploadBytes)}).`,
+        { error: true }
+      );
+      return;
+    }
+
+    state.isUploading = true;
+    setUploadControlsDisabled(true);
+    setUploadBanner({
+      active: true,
+      title: `Uploading ${file.name}...`,
+      detail: `0 B / ${formatBytes(file.size)} — please keep this tab open.`,
+      pct: 2,
+    });
+
     try {
-      const preset = $("preset-select").value || "default";
-      const proj = await api(`/api/projects?preset=${encodeURIComponent(preset)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/zip" },
-        body: file,
+      const preset = $("preset-select") ? ($("preset-select").value || "default") : "default";
+      const url = `/api/projects?preset=${encodeURIComponent(preset)}&name=${encodeURIComponent(file.name)}`;
+      const proj = await uploadBinaryWithProgress(url, file, "application/zip", (loaded, total) => {
+        const pct = total ? Math.round((loaded / total) * 90) : 50;
+        if (total && loaded >= total) {
+          setUploadBanner({
+            active: true,
+            title: `Extracting ${file.name}...`,
+            detail: "Unpacking archive and scanning repository on server.",
+            indeterminate: true,
+          });
+        } else {
+          setUploadBanner({
+            active: true,
+            title: `Uploading ${file.name}...`,
+            detail: `${formatBytes(loaded)} / ${formatBytes(total || file.size)} — please keep this tab open.`,
+            pct,
+          });
+        }
       });
+
       const savedStyleObj = loadLocalJson(STORAGE_KEYS.savedStyle, null);
       if (savedStyleObj && savedStyleObj.style) {
         mergeStyleSnapshot(proj.profile, savedStyleObj.style);
@@ -583,9 +1094,20 @@
       applyProjectPayload(proj, true, { saveStyleNow: true });
       setView("studio");
       prefetchProjectFiles(proj.project_id, proj.tree);
-      showToast(`Loaded archive: ${file.name}`);
+      if ((proj.selected_count || 0) === 0) {
+        showToast(
+          `Loaded ${file.name}, but 0 files match Supported Extensions. Check Project settings.`,
+          { error: true }
+        );
+      } else {
+        showToast(`Loaded archive: ${file.name}`);
+      }
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message || "Archive upload failed.", { error: true });
+    } finally {
+      state.isUploading = false;
+      setUploadBanner({ active: false });
+      setUploadControlsDisabled(false);
     }
   }
 
@@ -601,7 +1123,8 @@
         opt.value = "";
         opt.textContent = "Workspace";
         sel.appendChild(opt);
-        return;
+        if ($("btn-delete-workspace")) $("btn-delete-workspace").disabled = true;
+        return data;
       }
       for (const item of list) {
         const opt = document.createElement("option");
@@ -611,6 +1134,7 @@
         if (item.project_id === state.projectId) opt.selected = true;
         sel.appendChild(opt);
       }
+      if ($("btn-delete-workspace")) $("btn-delete-workspace").disabled = !state.projectId;
       return data;
     } catch (_e) {
       return null;
@@ -622,6 +1146,7 @@
       state.fileCache.clear();
       state.prefetchedImages.clear();
       state.expandedDirs = new Set([""]);
+      clearEditorState();
     }
     state.projectId = proj.project_id;
     state.tree = proj.tree;
@@ -974,12 +1499,32 @@
     renderFileTree();
   }
 
+  function findTreeNode(node, relPath) {
+    if (!node || !relPath) return null;
+    if (node.rel_path === relPath) return node;
+    for (const ch of node.children || []) {
+      const hit = findTreeNode(ch, relPath);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function countFilesInTreeNode(node) {
+    if (!node) return 0;
+    if (!node.is_dir) return 1;
+    let cnt = 0;
+    for (const ch of node.children || []) cnt += countFilesInTreeNode(ch);
+    return cnt;
+  }
+
   function renderFileTree() {
     const container = $("file-tree");
     container.innerHTML = "";
+    if ($("btn-tree-delete")) $("btn-tree-delete").disabled = !state.activeFileRel;
     if (!state.tree) return;
     const q = ($("tree-search").value || "").trim().toLowerCase();
     const frag = document.createDocumentFragment();
+    let visibleCount = 0;
 
     function matches(node) {
       if (!q) return true;
@@ -990,6 +1535,7 @@
     function renderNode(node, depth) {
       if (node.rel_path && !matches(node)) return;
       if (node.rel_path) {
+        visibleCount++;
         const row = document.createElement("div");
         row.className = `tree-row ${state.activeFileRel === node.rel_path ? "active" : ""}`;
         row.style.paddingLeft = `${6 + Math.min(depth, 8) * 12}px`;
@@ -1049,6 +1595,18 @@
           row.appendChild(b);
         }
 
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "tree-del-btn";
+        delBtn.title = node.is_dir ? `Delete folder ${node.name}` : `Delete ${node.name}`;
+        delBtn.setAttribute("aria-label", delBtn.title);
+        delBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>`;
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          deleteItemPath(node.rel_path, node.is_dir, node);
+        });
+        row.appendChild(delBtn);
+
         row.addEventListener("click", () => {
           if (node.is_dir) {
             if (state.expandedDirs.has(node.rel_path)) state.expandedDirs.delete(node.rel_path);
@@ -1071,6 +1629,14 @@
     }
 
     renderNode(state.tree, 0);
+    if (visibleCount === 0) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "tree-empty";
+      emptyEl.textContent = q
+        ? "No files match your filter."
+        : "No matching files in workspace. Click + File, drop files here, or check Supported Extensions under Project.";
+      frag.appendChild(emptyEl);
+    }
     container.appendChild(frag);
   }
 
@@ -1215,22 +1781,110 @@
     }
   }
 
-  async function deleteActiveFile() {
-    if (!state.projectId || !state.activeFileRel) return;
-    const rel = state.activeFileRel;
+  async function deleteItemPath(relPath, isDir, nodeRef = null) {
+    if (!state.projectId || !relPath) return;
+    const node = nodeRef || findTreeNode(state.tree, relPath);
+    const actualIsDir = node ? Boolean(node.is_dir) : Boolean(isDir);
+    const fileCount = actualIsDir && node ? countFilesInTreeNode(node) : 0;
+
+    const ok = await confirmAction({
+      title: actualIsDir ? "Delete Folder" : "Delete File",
+      message: actualIsDir
+        ? `Delete folder "${relPath}"${fileCount ? ` and its ${fileCount} file(s)` : ""} from this workspace?`
+        : `Delete file "${relPath}" from this workspace?`,
+      confirmLabel: "Delete",
+    });
+    if (!ok) return;
+
     try {
-      const proj = await api(`/api/projects/${state.projectId}/file?path=${encodeURIComponent(rel)}`, {
+      const proj = await api(`/api/projects/${encodeURIComponent(state.projectId)}/file?path=${encodeURIComponent(relPath)}`, {
         method: "DELETE",
       });
-      state.fileCache.delete(rel);
-      state.activeFileRel = null;
-      $("code-editor").value = "";
-      $("btn-save-file").disabled = true;
-      $("btn-delete-file").disabled = true;
+      const prefix = relPath + "/";
+      for (const k of Array.from(state.fileCache.keys())) {
+        if (k === relPath || k.startsWith(prefix)) state.fileCache.delete(k);
+      }
+      if (state.profile) {
+        if (state.profile.item_overrides) {
+          for (const k of Object.keys(state.profile.item_overrides)) {
+            if (k === relPath || k.startsWith(prefix)) delete state.profile.item_overrides[k];
+          }
+        }
+        if (Array.isArray(state.profile.selected_rel_paths)) {
+          state.profile.selected_rel_paths = state.profile.selected_rel_paths.filter(
+            (p) => p !== relPath && !p.startsWith(prefix)
+          );
+        }
+        saveLocalProfileState();
+      }
+      if (state.activeFileRel === relPath || (state.activeFileRel && state.activeFileRel.startsWith(prefix))) {
+        clearEditorState();
+      }
       applyProjectPayload(proj, false);
-      showToast("Deleted item.");
+      if ($("stage-tex").classList.contains("active")) refreshTexPreview();
+      showToast(`Deleted ${actualIsDir ? "folder" : "file"}: ${relPath}`);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { error: true });
+    }
+  }
+
+  async function deleteActiveFile() {
+    if (!state.projectId || !state.activeFileRel) return;
+    const node = findTreeNode(state.tree, state.activeFileRel);
+    await deleteItemPath(state.activeFileRel, node ? node.is_dir : false, node);
+  }
+
+  async function deleteCurrentWorkspace() {
+    if (!state.projectId) return;
+    if (state.isUploading) {
+      showToast("Wait for the current upload to finish before deleting this workspace.");
+      return;
+    }
+    const pid = state.projectId;
+    const sel = $("workspace-select");
+    const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+    const wsLabel = (opt && opt.textContent) || pid;
+
+    const ok = await confirmAction({
+      title: "Delete Workspace",
+      message: `Permanently delete workspace "${wsLabel}" and all of its files and compiled PDFs?`,
+      confirmLabel: "Delete Workspace",
+    });
+    if (!ok) return;
+
+    try {
+      await api(`/api/projects/${encodeURIComponent(pid)}`, { method: "DELETE" });
+
+      const map = loadLocalJson(STORAGE_KEYS.workspaceProfiles, {});
+      delete map[pid];
+      saveLocalJson(STORAGE_KEYS.workspaceProfiles, map);
+      try {
+        if (window.localStorage.getItem(STORAGE_KEYS.lastProjectId) === pid) {
+          window.localStorage.removeItem(STORAGE_KEYS.lastProjectId);
+        }
+      } catch (_e) {
+      }
+
+      state.projectId = null;
+      state.tree = null;
+      state.fileCache.clear();
+      clearEditorState();
+      resetBuildView();
+
+      const listData = await refreshWorkspaceList();
+      const nextProj = listData && listData.projects && listData.projects[0];
+      if (nextProj) {
+        const loaded = await api(`/api/projects/${encodeURIComponent(nextProj.project_id)}`);
+        applyProjectPayload(loaded, true);
+        setView("studio");
+        prefetchProjectFiles(loaded.project_id, loaded.tree);
+      } else {
+        window.history.replaceState(null, "", window.location.pathname);
+        setView("landing");
+      }
+      showToast("Workspace deleted.");
+    } catch (err) {
+      showToast(err.message, { error: true });
     }
   }
 

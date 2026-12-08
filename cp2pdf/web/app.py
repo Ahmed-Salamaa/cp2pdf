@@ -28,6 +28,10 @@ _SESSION_COOKIE_NAME = "cp2pdf_sid"
 _SID_RE = re.compile(r"^[A-Za-z0-9_-]{12,128}$")
 
 
+class PayloadTooLargeError(ValueError):
+    """Raised when an HTTP request body exceeds the configured upload limit."""
+
+
 class CP2PDFWebApp:
     """WSGI callable serving the CP2PDF website and multi-user REST API."""
 
@@ -112,6 +116,27 @@ class CP2PDFWebApp:
                     start_response,
                     "200 OK",
                     self.manager.get_project(m_proj.group(1), owner_hash=owner_hash),
+                    extra_headers=sess_headers,
+                )
+            if m_proj and method == "DELETE":
+                return self._json(
+                    environ,
+                    start_response,
+                    "200 OK",
+                    self.manager.delete_project(m_proj.group(1), owner_hash=owner_hash),
+                    extra_headers=sess_headers,
+                )
+
+            m_files = re.fullmatch(r"/api/projects/([A-Za-z0-9_-]+)/files", path)
+            if m_files and method == "POST":
+                payload = self._read_json_body(environ)
+                files = payload.get("files")
+                rescan = (query.get("rescan") or ["0"])[0] in ("1", "true", "yes")
+                return self._json(
+                    environ,
+                    start_response,
+                    "200 OK",
+                    self.manager.add_files(m_files.group(1), owner_hash, files, rescan=rescan),
                     extra_headers=sess_headers,
                 )
 
@@ -277,6 +302,8 @@ class CP2PDFWebApp:
             return self._json(environ, start_response, "403 Forbidden", {"error": str(exc)}, extra_headers=sess_headers)
         except FileNotFoundError as exc:
             return self._json(environ, start_response, "404 Not Found", {"error": str(exc)}, extra_headers=sess_headers)
+        except PayloadTooLargeError as exc:
+            return self._json(environ, start_response, "413 Payload Too Large", {"error": str(exc)}, extra_headers=sess_headers)
         except ValueError as exc:
             return self._json(environ, start_response, "400 Bad Request", {"error": str(exc)}, extra_headers=sess_headers)
         except Exception as exc:
@@ -298,19 +325,57 @@ class CP2PDFWebApp:
             )
 
     def _read_body(self, environ: Dict[str, Any]) -> bytes:
-        try:
-            length = int(environ.get("CONTENT_LENGTH") or 0)
-        except ValueError:
-            length = 0
-        if length <= 0:
-            return b""
-        return environ["wsgi.input"].read(length)
+        max_body = max(int(self.manager.max_upload_bytes * 1.5) + 2 * 1024 * 1024, 16 * 1024 * 1024)
+        raw_cl = environ.get("CONTENT_LENGTH")
+        stream = environ["wsgi.input"]
+
+        if raw_cl not in (None, ""):
+            try:
+                length = int(raw_cl)
+            except ValueError:
+                length = 0
+            if length <= 0:
+                return b""
+            if length > max_body:
+                raise PayloadTooLargeError(
+                    f"Request body exceeds maximum allowed size ({self.manager.max_upload_bytes // (1024 * 1024)} MB)."
+                )
+            chunks: List[bytes] = []
+            remaining = length
+            while remaining > 0:
+                chunk = stream.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            return b"".join(chunks)
+
+        transfer_enc = (environ.get("HTTP_TRANSFER_ENCODING") or "").lower()
+        if "chunked" in transfer_enc:
+            chunks = []
+            total = 0
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_body:
+                    raise PayloadTooLargeError(
+                        f"Request body exceeds maximum allowed size ({self.manager.max_upload_bytes // (1024 * 1024)} MB)."
+                    )
+                chunks.append(chunk)
+            return b"".join(chunks)
+
+        return b""
 
     def _read_json_body(self, environ: Dict[str, Any]) -> Dict[str, Any]:
         raw = self._read_body(environ)
         if not raw:
             return {}
-        return json.loads(raw.decode("utf-8"))
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ValueError("Invalid JSON request body.") from exc
 
     def _send_bytes(
         self,
@@ -418,6 +483,7 @@ class CP2PDFWebApp:
                 "version": __version__,
                 "mode": get_app_env(),
                 "multi_user": True,
+                "max_upload_mb": int(self.manager.max_upload_bytes // (1024 * 1024)),
                 "retention_seconds": int(self.manager.retention_seconds),
                 "job_retention_seconds": int(self.manager.job_retention_seconds),
                 "tools": tools,
@@ -472,12 +538,14 @@ class CP2PDFWebApp:
 
         if "application/zip" in ctype or "application/octet-stream" in ctype:
             raw = self._read_body(environ)
+            source_name = (query.get("name") or [""])[0] or None
             proj = self.manager.create_project(
                 owner_hash=owner_hash,
                 mode="zip",
                 preset=preset,
                 zip_bytes=raw,
                 client_key=client_key,
+                source_name=source_name,
             )
             return self._json(environ, start_response, "201 Created", proj, extra_headers=extra_headers)
 
@@ -486,6 +554,7 @@ class CP2PDFWebApp:
         preset = payload.get("preset", preset)
         files = payload.get("files")
         github_url = payload.get("github_url")
+        source_name = payload.get("source_name") or payload.get("title") or None
         proj = self.manager.create_project(
             owner_hash=owner_hash,
             mode=mode,
@@ -493,6 +562,7 @@ class CP2PDFWebApp:
             files=files,
             github_url=github_url,
             client_key=client_key,
+            source_name=source_name,
         )
         return self._json(environ, start_response, "201 Created", proj, extra_headers=extra_headers)
 

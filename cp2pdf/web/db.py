@@ -110,6 +110,8 @@ class StateDB:
                 )
             elif title is not None:
                 conn.execute("UPDATE projects SET updated_at=?, title=? WHERE project_id=?", (now, title, project_id))
+            elif size_bytes is not None:
+                conn.execute("UPDATE projects SET updated_at=?, size_bytes=? WHERE project_id=?", (now, int(size_bytes), project_id))
             else:
                 conn.execute("UPDATE projects SET updated_at=? WHERE project_id=?", (now, project_id))
 
@@ -132,6 +134,20 @@ class StateDB:
     def delete_project_meta(self, project_id: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
+
+    def delete_project_and_jobs(self, project_id: str) -> List[str]:
+        """Atomically delete a project and all associated job rows; return job_dirs to remove from disk."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute("SELECT job_dir FROM jobs WHERE project_id=?", (project_id,)).fetchall()
+                conn.execute("DELETE FROM jobs WHERE project_id=?", (project_id,))
+                conn.execute("DELETE FROM projects WHERE project_id=?", (project_id,))
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return [r["job_dir"] for r in rows if r["job_dir"]]
 
     def create_job(
         self,

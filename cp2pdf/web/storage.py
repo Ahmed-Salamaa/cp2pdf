@@ -148,6 +148,18 @@ def _dir_size_bytes(path: str) -> int:
     return total
 
 
+def _sanitize_workspace_label(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
+    s = str(raw).strip()
+    if s.lower().endswith(".zip"):
+        s = s[:-4]
+    s = re.sub(r"[\x00-\x1f\x7f]+", "", s)
+    s = s.replace("/", " ").replace("\\", " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:80]
+
+
 def _find_demo_repo_dir() -> Optional[str]:
     candidates = [
         get_resource_path("samples", "sample_repo"),
@@ -335,6 +347,7 @@ class WorkspaceManager:
         zip_bytes: Optional[bytes] = None,
         github_url: Optional[str] = None,
         client_key: Optional[str] = None,
+        source_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         rl_key = f"proj:{client_key or owner_hash}"
         allowed, retry_after = self.db.check_and_record_rate_limit(rl_key, max_events=30, window_sec=60.0)
@@ -348,55 +361,60 @@ class WorkspaceManager:
         os.makedirs(rdir, exist_ok=True)
         source_repo_slug = ""
 
-        if mode == "demo":
-            demo_src = _find_demo_repo_dir()
-            if demo_src:
-                shutil.copytree(demo_src, rdir, dirs_exist_ok=True)
-            else:
-                _seed_fallback_demo(rdir)
-        elif mode == "github":
-            if not github_url:
-                shutil.rmtree(pdir, ignore_errors=True)
-                raise ValueError("GitHub repository URL is required.")
-            try:
+        try:
+            if mode == "demo":
+                demo_src = _find_demo_repo_dir()
+                if demo_src:
+                    shutil.copytree(demo_src, rdir, dirs_exist_ok=True)
+                else:
+                    _seed_fallback_demo(rdir)
+            elif mode == "github":
+                if not github_url:
+                    raise ValueError("GitHub repository URL is required.")
                 spec = fetch_github_repo(github_url, rdir, max_bytes=self.max_upload_bytes, allow_shorthand=True)
                 source_repo_slug = spec.slug
-            except Exception:
-                shutil.rmtree(pdir, ignore_errors=True)
-                raise
-        elif mode == "zip":
-            if not zip_bytes or len(zip_bytes) > self.max_upload_bytes:
-                shutil.rmtree(pdir, ignore_errors=True)
-                raise ValueError(f"Zip payload missing or exceeds {self.max_upload_bytes // (1024 * 1024)} MB limit.")
-            self._extract_zip_safely(zip_bytes, rdir)
-        elif mode == "files":
-            total_size = 0
-            for item in files or []:
-                rel = str(item.get("path", "")).strip()
-                if not rel:
-                    continue
-                if "content_b64" in item:
-                    raw = base64.b64decode(item["content_b64"])
-                else:
-                    raw = str(item.get("content", "")).encode("utf-8")
-                total_size += len(raw)
-                if total_size > self.max_upload_bytes:
-                    shutil.rmtree(pdir, ignore_errors=True)
-                    raise ValueError(f"Uploaded files exceed {self.max_upload_bytes // (1024 * 1024)} MB limit.")
-                dest = safe_resolve_project_path(rdir, rel)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                with open(dest, "wb") as wf:
-                    wf.write(raw)
-        elif mode == "empty":
-            os.makedirs(os.path.join(rdir, "Algorithms"), exist_ok=True)
-            with open(os.path.join(rdir, "Algorithms", "template.cpp"), "w", encoding="utf-8") as f:
-                f.write("// Add your CP templates here\n#include <bits/stdc++.h>\nusing namespace std;\n")
-        else:
+            elif mode == "zip":
+                if not zip_bytes or len(zip_bytes) > self.max_upload_bytes:
+                    raise ValueError(f"Zip payload missing or exceeds {self.max_upload_bytes // (1024 * 1024)} MB limit.")
+                try:
+                    self._extract_zip_safely(zip_bytes, rdir)
+                except zipfile.BadZipFile as exc:
+                    raise ValueError("Uploaded file is not a valid .zip archive.") from exc
+            elif mode == "files":
+                total_size = 0
+                for item in files or []:
+                    rel = str(item.get("path", "")).strip()
+                    if not rel:
+                        continue
+                    if "content_b64" in item:
+                        try:
+                            raw = base64.b64decode(item["content_b64"])
+                        except (ValueError, TypeError) as exc:
+                            raise ValueError("Invalid base64 file content.") from exc
+                    else:
+                        raw = str(item.get("content", "")).encode("utf-8")
+                    total_size += len(raw)
+                    if total_size > self.max_upload_bytes:
+                        raise ValueError(f"Uploaded files exceed {self.max_upload_bytes // (1024 * 1024)} MB limit.")
+                    dest = safe_resolve_project_path(rdir, rel)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    with open(dest, "wb") as wf:
+                        wf.write(raw)
+            elif mode == "empty":
+                os.makedirs(os.path.join(rdir, "Algorithms"), exist_ok=True)
+                with open(os.path.join(rdir, "Algorithms", "template.cpp"), "w", encoding="utf-8") as f:
+                    f.write("// Add your CP templates here\n#include <bits/stdc++.h>\nusing namespace std;\n")
+            else:
+                raise ValueError(f"Unsupported project creation mode: {mode}")
+        except Exception:
             shutil.rmtree(pdir, ignore_errors=True)
-            raise ValueError(f"Unsupported project creation mode: {mode}")
+            raise
+
+        if not source_repo_slug and source_name:
+            source_repo_slug = _sanitize_workspace_label(source_name)
 
         profile = get_preset_profile(preset) if preset else BuildProfile()
-        if source_repo_slug:
+        if mode == "github" and source_repo_slug:
             profile.cover.cover_subtitle = source_repo_slug
         profile.project.target_dir = rdir
         profile.project.output_dir = os.path.join(pdir, "out")
@@ -451,7 +469,7 @@ class WorkspaceManager:
         else:
             preset_key = meta.get("preset") or "default"
             profile = get_preset_profile(preset_key)
-            if meta.get("source_repo"):
+            if meta.get("source_repo") and "/" in meta["source_repo"]:
                 profile.cover.cover_subtitle = meta["source_repo"]
         profile.project.target_dir = self._repo_dir(project_id)
         profile.project.output_dir = os.path.join(self._project_dir(project_id), "out")
@@ -536,6 +554,55 @@ class WorkspaceManager:
         self.db.touch_project(project_id, size_bytes=_dir_size_bytes(self._project_dir(project_id)))
         return self.get_project(project_id, owner_hash=owner_hash)
 
+    def add_files(
+        self,
+        project_id: str,
+        owner_hash: str,
+        files: List[Dict[str, Any]],
+        rescan: bool = False,
+    ) -> Dict[str, Any]:
+        """Add or update a batch of uploaded files in an existing workspace."""
+        self._assert_project_access(project_id, owner_hash)
+        if not isinstance(files, list):
+            raise ValueError("files must be a list.")
+
+        pdir = self._project_dir(project_id)
+        rdir = self._repo_dir(project_id)
+        current_size = _dir_size_bytes(pdir)
+        added = 0
+
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            rel = str(item.get("path", "")).strip()
+            if not rel:
+                continue
+            dest = safe_resolve_project_path(rdir, rel)
+            if "content_b64" in item:
+                try:
+                    raw = base64.b64decode(item["content_b64"])
+                except (ValueError, TypeError) as exc:
+                    raise ValueError("Invalid base64 file content.") from exc
+            else:
+                raw = str(item.get("content", "")).encode("utf-8")
+
+            existing_size = os.path.getsize(dest) if os.path.isfile(dest) else 0
+            delta = max(0, len(raw) - existing_size)
+            if current_size + delta > self.max_upload_bytes:
+                raise ValueError(f"Uploaded files exceed {self.max_upload_bytes // (1024 * 1024)} MB limit.")
+
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as wf:
+                wf.write(raw)
+            current_size = current_size - existing_size + len(raw)
+            added += 1
+
+        new_size = _dir_size_bytes(pdir)
+        self.db.touch_project(project_id, size_bytes=new_size)
+        if rescan:
+            return self.get_project(project_id, owner_hash=owner_hash)
+        return {"ok": True, "project_id": project_id, "added": added, "size_bytes": new_size}
+
     def delete_file(self, project_id: str, owner_hash: str, rel_path: str) -> Dict[str, Any]:
         self._assert_project_access(project_id, owner_hash)
         rdir = self._repo_dir(project_id)
@@ -548,6 +615,17 @@ class WorkspaceManager:
             raise FileNotFoundError(f"Path '{rel_path}' not found.")
         self.db.touch_project(project_id, size_bytes=_dir_size_bytes(self._project_dir(project_id)))
         return self.get_project(project_id, owner_hash=owner_hash)
+
+    def delete_project(self, project_id: str, owner_hash: str) -> Dict[str, Any]:
+        """Permanently delete a workspace, its files, and its build job directories."""
+        self._assert_project_access(project_id, owner_hash)
+        if self.db.get_active_job_for_project(project_id, owner_hash):
+            raise ValueError("Cannot delete a workspace while a PDF build is running for it.")
+        job_dirs = self.db.delete_project_and_jobs(project_id)
+        shutil.rmtree(self._project_dir(project_id), ignore_errors=True)
+        for jdir in job_dirs:
+            shutil.rmtree(jdir, ignore_errors=True)
+        return {"ok": True, "deleted_project_id": project_id}
 
     def preview_tex(self, project_id: str, owner_hash: str, raw_profile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         meta = self._assert_project_access(project_id, owner_hash)

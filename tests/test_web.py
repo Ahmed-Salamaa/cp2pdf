@@ -54,6 +54,13 @@ class TestWebApi(unittest.TestCase):
         raw_html = gzip.decompress(body)
         self.assertIn(b"CP2PDF", raw_html)
         self.assertIn(b"https://github.com/Ahmed-Salamaa/cp2pdf", raw_html)
+        self.assertIn(b'id="upload-banner"', raw_html)
+        self.assertIn(b'id="btn-delete-workspace"', raw_html)
+        self.assertIn(b'id="modal-confirm"', raw_html)
+        landing_end = raw_html.find(b'id="studio-view"')
+        input_pos = raw_html.find(b'id="input-folder-upload"')
+        self.assertGreater(landing_end, 0)
+        self.assertGreater(input_pos, landing_end)
         etag = hdrs.get("ETag")
         self.assertTrue(etag)
 
@@ -66,6 +73,7 @@ class TestWebApi(unittest.TestCase):
         data = json.loads(body.decode("utf-8"))
         self.assertTrue(data["ok"])
         self.assertTrue(data["tools"]["pdflatex"])
+        self.assertGreaterEqual(data["max_upload_mb"], 1)
 
         st, _, body = _call_wsgi(self.app, "GET", "/api/schema")
         self.assertTrue(st.startswith("200"))
@@ -219,6 +227,106 @@ class TestWebApi(unittest.TestCase):
         job = json.loads(b_body.decode("utf-8"))
         self.assertEqual(job["status"], "completed")
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "projects", pid, "profile.json")))
+
+    def test_chunked_folder_upload_delete_folder_and_delete_workspace(self):
+        import base64
+
+        # 1. Create empty workspace for chunked folder upload with custom source_name
+        st, _, body = _call_wsgi(
+            self.app,
+            "POST",
+            "/api/projects",
+            body=json.dumps({"mode": "files", "preset": "default", "files": [], "source_name": "my-cp-templates"}).encode("utf-8"),
+            content_type="application/json",
+        )
+        self.assertTrue(st.startswith("201"), body)
+        proj = json.loads(body.decode("utf-8"))
+        pid = proj["project_id"]
+        self.assertEqual(proj["selected_count"], 0)
+        self.assertEqual(proj.get("source_repo"), "my-cp-templates")
+        self.assertNotEqual(proj["profile"]["cover"]["cover_subtitle"], "my-cp-templates")
+
+        # 2. Upload files across 2 batches (testing content_b64 + content)
+        batch1 = {
+            "files": [
+                {
+                    "path": "Graphs/bfs.cpp",
+                    "content_b64": base64.b64encode(b"// bfs\nint bfs() { return 0; }\n").decode("ascii"),
+                },
+                {
+                    "path": "Graphs/dfs.cpp",
+                    "content": "// dfs\nvoid dfs(int u) {}\n",
+                },
+            ]
+        }
+        st1, _, res1 = _call_wsgi(
+            self.app, "POST", f"/api/projects/{pid}/files",
+            body=json.dumps(batch1).encode("utf-8"), content_type="application/json",
+        )
+        self.assertTrue(st1.startswith("200"), res1)
+        d1 = json.loads(res1.decode("utf-8"))
+        self.assertEqual(d1["added"], 2)
+        self.assertGreater(d1["size_bytes"], 0)
+
+        batch2 = {"files": [{"path": "Math/nt.cpp", "content_b64": base64.b64encode(b"int gcd(int a, int b) { return b ? gcd(b, a % b) : a; }\n").decode("ascii")}]}
+        st2, _, res2 = _call_wsgi(
+            self.app, "POST", f"/api/projects/{pid}/files",
+            body=json.dumps(batch2).encode("utf-8"), content_type="application/json",
+        )
+        self.assertTrue(st2.startswith("200"), res2)
+        self.assertEqual(json.loads(res2.decode("utf-8"))["added"], 1)
+
+        meta_before = self.app.manager.db.get_project_meta(pid)
+        self.assertEqual(meta_before["size_bytes"], json.loads(res2.decode("utf-8"))["size_bytes"])
+
+        # Traversal in batch /files must be rejected with 403
+        st_bad, _, _ = _call_wsgi(
+            self.app, "POST", f"/api/projects/{pid}/files",
+            body=json.dumps({"files": [{"path": "../../evil.cpp", "content": "bad"}]}).encode("utf-8"),
+            content_type="application/json",
+        )
+        self.assertTrue(st_bad.startswith("403"))
+
+        # Corrupt zip upload must return 400 and leave no orphan project dir
+        before_dirs = set(os.listdir(os.path.join(self.tmp.name, "projects")))
+        st_zip, _, _ = _call_wsgi(
+            self.app, "POST", "/api/projects",
+            body=b"not-a-valid-zip-file", content_type="application/zip",
+        )
+        self.assertTrue(st_zip.startswith("400"))
+        self.assertEqual(set(os.listdir(os.path.join(self.tmp.name, "projects"))), before_dirs)
+
+        st_get, _, get_b = _call_wsgi(self.app, "GET", f"/api/projects/{pid}")
+        self.assertTrue(st_get.startswith("200"))
+        self.assertEqual(json.loads(get_b.decode("utf-8"))["selected_count"], 3)
+
+        # 3. Delete entire Graphs folder recursively
+        st_df, _, df_b = _call_wsgi(self.app, "DELETE", f"/api/projects/{pid}/file", query="path=Graphs")
+        self.assertTrue(st_df.startswith("200"), df_b)
+        self.assertEqual(json.loads(df_b.decode("utf-8"))["selected_count"], 1)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "projects", pid, "repo", "Graphs")))
+        meta_after = self.app.manager.db.get_project_meta(pid)
+        self.assertLess(meta_after["size_bytes"], meta_before["size_bytes"])
+
+        # 4. Run a build then delete the workspace completely
+        st_b, _, b_raw = _call_wsgi(
+            self.app, "POST", f"/api/projects/{pid}/build",
+            query="wait=1", body=b"{}", content_type="application/json",
+        )
+        self.assertTrue(st_b.startswith("200"), b_raw)
+        jid = json.loads(b_raw.decode("utf-8"))["job_id"]
+        self.assertTrue(os.path.isdir(os.path.join(self.tmp.name, "jobs", jid)))
+
+        st_del, _, del_b = _call_wsgi(self.app, "DELETE", f"/api/projects/{pid}")
+        self.assertTrue(st_del.startswith("200"), del_b)
+        self.assertTrue(json.loads(del_b.decode("utf-8"))["ok"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "projects", pid)))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "jobs", jid)))
+
+        st_404, _, _ = _call_wsgi(self.app, "GET", f"/api/projects/{pid}")
+        self.assertTrue(st_404.startswith("404"))
+        _, _, list_b = _call_wsgi(self.app, "GET", "/api/projects")
+        self.assertNotIn(pid, [p["project_id"] for p in json.loads(list_b.decode("utf-8"))["projects"]])
 
 
 if __name__ == "__main__":

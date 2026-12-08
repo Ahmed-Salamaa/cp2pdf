@@ -55,6 +55,8 @@ class TestMultiUserWeb(unittest.TestCase):
 
             for method, path, query in [
                 ("GET", f"/api/projects/{pid_a}", ""),
+                ("DELETE", f"/api/projects/{pid_a}", ""),
+                ("POST", f"/api/projects/{pid_a}/files", ""),
                 ("PUT", f"/api/projects/{pid_a}/profile", "rescan=0"),
                 ("GET", f"/api/projects/{pid_a}/file", "path=Math/math.cpp"),
                 ("DELETE", f"/api/projects/{pid_a}/file", "path=Math/math.cpp"),
@@ -62,7 +64,8 @@ class TestMultiUserWeb(unittest.TestCase):
                 ("GET", f"/api/jobs/{jid_a}", ""),
                 ("GET", f"/api/jobs/{jid_a}/download/bundle.zip", ""),
             ]:
-                st_b, _, _ = _call_wsgi(app, method, path, query=query, body=b"{}", content_type="application/json", session_id=sid_b)
+                req_body = json.dumps({"files": []}).encode("utf-8") if path.endswith("/files") else b"{}"
+                st_b, _, _ = _call_wsgi(app, method, path, query=query, body=req_body, content_type="application/json", session_id=sid_b)
                 self.assertTrue(st_b.startswith("403"), f"Expected 403 for {method} {path}, got {st_b}")
 
             _, _, list_a = _call_wsgi(app, "GET", "/api/projects", session_id=sid_a)
@@ -491,6 +494,10 @@ class TestMultiUserWeb(unittest.TestCase):
                         self.assertTrue(st_dup.startswith("429"), dup_raw)
                         self.assertEqual(json.loads(dup_raw.decode())["active_job_id"], job_a_id)
 
+                        # Deleting workspace while build is active must be rejected with 400
+                        st_del_busy, _, _ = _call_wsgi(app, "DELETE", f"/api/projects/{pid_a}", session_id=sid_a)
+                        self.assertTrue(st_del_busy.startswith("400"), st_del_busy)
+
                         # Second user's build queues behind the active slot without running simultaneously
                         st_b2, _, jb_b = _call_wsgi(
                             app, "POST", f"/api/projects/{pid_b}/build",
@@ -530,6 +537,9 @@ class TestMultiUserWeb(unittest.TestCase):
                     self.assertIsNone(json.loads(l_after.decode())["active_job"])
                     _, _, p_after = _call_wsgi(app, "GET", f"/api/projects/{pid_a}", session_id=sid_a)
                     self.assertEqual(json.loads(p_after.decode())["latest_job"]["status"], "completed")
+
+                    st_del_done, _, _ = _call_wsgi(app, "DELETE", f"/api/projects/{pid_a}", session_id=sid_a)
+                    self.assertTrue(st_del_done.startswith("200"), st_del_done)
                 finally:
                     app.manager.close()
 
